@@ -1,7 +1,7 @@
 // Clicks a page and calls an MCP server, both with the packed packages, then compares every number ShipLean gives back.
 // e2e/run.sh runs it from a folder outside the repository that has the packages installed.
 import assert from 'node:assert/strict';
-import { execSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { join } from 'node:path';
@@ -32,6 +32,26 @@ const names = ['note.exported', 'note.pinned', 'add_note', 'delete_note'];
 const differences = [];
 const cleanups = [];
 let compared = 0;
+let ending = false; // on the way out: nothing new is started, and no more is stopped
+let shipleanDown = false; // from the moment --stop runs until --start has
+let command = Promise.resolve(); // the --stop or --start under way
+
+const cleanup = (close) => (ending ? close() : cleanups.push(close));
+
+// In a process group of its own, so that Ctrl-C doesn't cut it off half way.
+function shell(line) {
+  command = new Promise((done, fail) => {
+    const child = spawn(line, { shell: true, detached: true, env: childEnv, stdio: ['ignore', 'ignore', 'inherit'] });
+    child.on('error', fail);
+    child.on('exit', (code) => (code === 0 ? done() : fail(new Error(`${line} failed (${code})`))));
+  });
+  return command;
+}
+
+async function startShipLean() {
+  await shell(startCommand);
+  shipleanDown = false;
+}
 
 function compare(request, actual, expected) {
   compared++;
@@ -92,7 +112,7 @@ async function servePage() {
     response.writeHead(200, { 'Content-Type': type }).end(readFileSync(file));
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  cleanups.push(() => {
+  cleanup(() => {
     server.closeAllConnections();
     server.close();
   });
@@ -105,9 +125,13 @@ async function startBrowser() {
   const browser = await chromium.launch({
     // Anything but this machine's names and the collector goes to a proxy that isn't there.
     proxy: { server: 'http://127.0.0.1:9', bypass: [...own, collectorHost].join(',') },
+    // The signals are this script's to handle: it has more to put back than the browser.
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
     args: ['--host-resolver-rules=MAP *.notes.example.com 127.0.0.1, MAP *.notes.example.org 127.0.0.1'],
   });
-  cleanups.push(() => browser.close());
+  cleanup(() => browser.close());
   return browser;
 }
 
@@ -143,7 +167,15 @@ async function startServer(app) {
   const server = { child, log: '' };
   child.stdout.on('data', (data) => (server.log += data));
   child.stderr.on('data', (data) => (server.log += data));
-  cleanups.push(() => child.kill());
+  // Waited for, so that nothing is left running when the script ends.
+  cleanup(
+    () =>
+      new Promise((done) => {
+        if (child.exitCode !== null || child.signalCode !== null) return done();
+        child.once('exit', done);
+        child.kill();
+      }),
+  );
   await until(`the MCP server of ${app} to listen`, 30, () => {
     if (child.exitCode !== null) throw new Error(`The MCP server of ${app} stopped:\n${server.log}`);
     server.port = server.log.match(/Now listening on: http:\/\/127\.0\.0\.1:(\d+)/)?.[1];
@@ -189,7 +221,7 @@ const together = (people, count) => ({
   uses_before: 0,
   change_percent: null,
 });
-const tag = (value, count) => ({ value, people: 1, uses: count, uses_before: 0 });
+const tag = (value, people, count) => ({ value, people, uses: count, uses_before: 0 });
 
 async function compareReport(project, app, args, expected) {
   const request = `findings_report ${JSON.stringify({ project, days: 1, ...args })}`;
@@ -220,12 +252,12 @@ async function signIn() {
   };
 }
 
-const viewRow = (name, source, count) => ({
+const viewRow = (name, source, count, people = 1, active = 1) => ({
   name,
   source,
   sourceLabel: source === 'web' ? 'Web' : 'MCP tool',
-  peopleLabel: '1 (100%)',
-  peopleLongLabel: '1 person (100%)',
+  peopleLabel: `${people} (${(100 * people) / active}%)`,
+  peopleLongLabel: `${people} ${people === 1 ? 'person' : 'people'} (${(100 * people) / active}%)`,
   usesLabel: String(count),
   usesBeforeLabel: '0',
   changeLabel: 'New',
@@ -276,8 +308,9 @@ async function run() {
   const two = `r${run}.notes.example.org:${port}`;
   const down = `down-r${run}.notes.example.com:${port}`;
 
-  const beforeNotes = await report(notes, { names });
-  const beforeOther = await report(other, { names });
+  const long = { names, days: 180 };
+  const beforeNotes = await report(notes, long);
+  const beforeOther = await report(other, long);
 
   const browser = await startBrowser();
   const server = await startServer(notesApp);
@@ -286,16 +319,19 @@ async function run() {
   step('clicking and calling');
   const pages = [
     await openPage(browser, one, notesApp, 'person-1'),
+    await openPage(browser, one, notesApp, 'person-2'),
     await openPage(browser, two, notesApp, 'person-2'),
     await openPage(browser, one, otherApp, 'person-1'),
   ];
   const sent = pages.map((page) => sends(page, 30));
   await click(pages[0], 'export-pdf', 'export-text', 'pin');
   await click(pages[1], 'export-pdf');
-  await click(pages[2], 'export-text');
+  await click(pages[2], 'export-pdf');
+  await click(pages[3], 'export-text');
   await call(server, one, 'person-1', 'add_note');
   await call(server, one, 'person-1', 'add_note');
   await call(server, one, 'person-1', 'delete_note');
+  await call(server, one, 'person-2', 'add_note');
   await call(otherServer, one, 'person-1', 'add_note');
 
   step('waiting for both sends');
@@ -304,27 +340,27 @@ async function run() {
   }
   await until('the tool calls to show in findings_report', 60, async () => {
     const [mine, theirs] = [await report(notes, { names, installation: one }), await report(other, { names, installation: one })];
-    return uses(mine, 'add_note') >= 2 && uses(mine, 'delete_note') >= 1 && uses(theirs, 'add_note') >= 1;
+    return uses(mine, 'add_note') >= 3 && uses(mine, 'delete_note') >= 1 && uses(theirs, 'add_note') >= 1;
   }).catch((error) => differences.push(error.message));
 
   step('comparing findings_report');
+  // Two people on the first host and one on the second: counting everyone as one, or each batch as its own, shows.
   await compareReport(notes, notesApp, { names, installation: one }, {
-    active_people: 1,
+    active_people: 2,
     names: [
-      row('add_note', 'mcp', 1, 2, 6),
-      row('note.exported', 'web', 1, 2, 15),
+      row('add_note', 'mcp', 2, 3, 9),
+      row('note.exported', 'web', 2, 3, 27),
       row('delete_note', 'mcp', 1, 1),
       row('note.pinned', 'web', 1, 1),
     ],
-    together: together(1, 6),
+    together: together(2, 8),
     by_tag: null,
   });
-  await compareReport(notes, notesApp, { names: ['note.exported'], installation: one, by_tag: 'variant' }, {
-    by_tag: [tag('A', 1), tag('B', 1)],
-  });
-  await compareReport(notes, notesApp, { names: ['add_note'], installation: one, by_tag: 'template' }, {
-    by_tag: [tag('weekly', 2)],
-  });
+  const byTag = (name, by_tag, values) =>
+    compareReport(notes, notesApp, { names: [name], installation: one, by_tag }, { by_tag: values });
+  await byTag('note.exported', 'variant', [tag('B', 2, 2), tag('A', 1, 1)]);
+  await byTag('note.exported', 'format', [tag('pdf', 2, 2), tag('text', 1, 1)]);
+  await byTag('add_note', 'template', [tag('weekly', 2, 3)]);
   await compareReport(notes, notesApp, { names: ['note.exported', 'add_note'], installation: two }, {
     active_people: 1,
     names: [row('note.exported', 'web', 1, 1, 12), row('add_note', 'mcp', null, 0)],
@@ -336,16 +372,17 @@ async function run() {
     together: together(1, 2),
   });
 
-  // Over all installations, what this run added: nothing of one app's may show in the other.
-  const afterNotes = await report(notes, { names });
-  const afterOther = await report(other, { names });
+  // Over all installations, what this run added: nothing of one app's may show in the other. The longest period, so
+  // that no earlier event leaves it while the run is under way.
+  const afterNotes = await report(notes, long);
+  const afterOther = await report(other, long);
   const added = (before, after, read) => Object.fromEntries(names.map((name) => [name, read(after, name) - read(before, name)]));
   const expectedAdded = [
-    [notes, beforeNotes, afterNotes, [3, 1, 2, 1], [27, 0, 6, 0]],
+    [notes, beforeNotes, afterNotes, [4, 1, 3, 1], [39, 0, 9, 0]],
     [other, beforeOther, afterOther, [1, 0, 1, 0], [3, 0, 3, 0]],
   ];
   for (const [project, before, after, counts, numbers] of expectedAdded) {
-    const request = `findings_report ${JSON.stringify({ project, days: 1, names })}`;
+    const request = `findings_report ${JSON.stringify({ project, ...long })}`;
     compare(`${request}, uses added`, added(before, after, uses), Object.fromEntries(names.map((name, i) => [name, counts[i]])));
     compare(`${request}, numbers added`, added(before, after, total), Object.fromEntries(names.map((name, i) => [name, numbers[i]])));
   }
@@ -356,8 +393,14 @@ async function run() {
     const all = await get('/api/projects');
     const id = (key) => all.find((project) => project.key === key).id;
     await compareView(get, id(notes), notesApp, one, [one, two], {
-      names: [viewRow('add_note', 'mcp', 2), viewRow('note.exported', 'web', 2), viewRow('delete_note', 'mcp', 1), viewRow('note.pinned', 'web', 1)],
-      agents: agents(3),
+      activePeopleLabel: '2 active people',
+      names: [
+        viewRow('add_note', 'mcp', 3, 2, 2),
+        viewRow('note.exported', 'web', 3, 2, 2),
+        viewRow('delete_note', 'mcp', 1, 1, 2),
+        viewRow('note.pinned', 'web', 1, 1, 2),
+      ],
+      agents: agents(4),
     });
     await compareView(get, id(notes), notesApp, two, [one, two], { names: [viewRow('note.exported', 'web', 1)], agents: null });
     await compareView(get, id(other), otherApp, one, [one], {
@@ -371,11 +414,12 @@ async function run() {
 
 /** With ShipLean stopped nothing changes for the app, and counting resumes after the first pause of a minute. */
 async function outage(browser, server, installation, project, app) {
-  const shell = (command) => execSync(command, { env: childEnv, stdio: ['ignore', 'ignore', 'inherit'] });
   const page = await openPage(browser, installation, app, 'person-1');
 
+  if (ending) return;
   step('stopping ShipLean');
-  shell(stopCommand);
+  shipleanDown = true;
+  await shell(stopCommand);
   await until('ShipLean to stop answering', 60, async () => !(await answers(shiplean)));
 
   const failed = new Promise((done) => {
@@ -391,7 +435,7 @@ async function outage(browser, server, installation, project, app) {
   const serverFailed = performance.now();
   const pageFailed = await Promise.race([failed, delay(30_000).then(() => Promise.reject(new Error('The page never sent.')))]);
   step('both sends failed, starting ShipLean again');
-  shell(startCommand);
+  await startShipLean();
   await until('ShipLean to answer again', 120, () => answers(shiplean));
 
   const resumed = sends(page, 150);
@@ -416,14 +460,27 @@ async function outage(browser, server, installation, project, app) {
   });
 }
 
-try {
-  await run();
-} finally {
-  for (const cleanup of cleanups.reverse()) await cleanup();
-}
+const interrupted = new Promise((_, fail) => {
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => fail(new Error(`Stopped by ${signal}.`)));
+});
 
-if (differences.length) {
-  console.error(`\n${differences.length} of ${compared} checks differ:\n${differences.join('\n')}`);
-  process.exit(1);
+let failure;
+try {
+  await Promise.race([run(), interrupted]);
+} catch (error) {
+  failure = error;
 }
+ending = true;
+if (shipleanDown) {
+  step('starting ShipLean again before leaving');
+  await command.catch(() => {});
+  if (shipleanDown) await startShipLean().catch((error) => differences.push(`ShipLean is still stopped: ${error.message}`));
+}
+for (const close of cleanups.reverse()) await close();
+
+// Whatever ended the run, what was found until then is shown.
+if (differences.length) console.error(`\n${differences.length} differences in ${compared} checks:\n${differences.join('\n')}`);
+if (failure) console.error(`\nThe run did not finish: ${failure.stack ?? failure}`);
+if (differences.length || failure) process.exit(1);
 console.log(`\nAll ${compared} checks match.`);
+process.exit(0);
