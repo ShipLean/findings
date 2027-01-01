@@ -1,0 +1,38 @@
+{
+  "name": "@shiplean/findings",
+  "version": "0.0.0",
+  "description": "Counts which features of an app are used, and sends the counts to ShipLean in the background.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ShipLean/findings.git",
+    "directory": "js"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "npm run build && tsc -p tsconfig.test.json",
+    "size": "node scripts/size.mjs",
+    "test": "npm run build && playwright test",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.62.0",
+    "@types/node": "24.19.5",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
+  }
+}

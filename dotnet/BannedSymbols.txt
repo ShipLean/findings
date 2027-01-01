@@ -1,0 +1,9 @@
+P:System.DateTime.Now;Use an injected TimeProvider (GetUtcNow)
+P:System.DateTime.Today;Use an injected TimeProvider (GetUtcNow) and convert
+P:System.DateTime.UtcNow;Use an injected TimeProvider (GetUtcNow)
+P:System.DateTimeOffset.Now;Use an injected TimeProvider (GetUtcNow)
+P:System.DateTimeOffset.UtcNow;Use an injected TimeProvider (GetUtcNow)
+P:System.Net.Http.SocketsHttpHandler.UseProxy;Leave the proxy alone: apps need theirs, and the tests' guard is one
+P:System.Net.Http.SocketsHttpHandler.Proxy;Leave the proxy alone: apps need theirs, and the tests' guard is one
+P:System.Net.Http.HttpClientHandler.UseProxy;Leave the proxy alone: apps need theirs, and the tests' guard is one
+P:System.Net.Http.HttpClientHandler.Proxy;Leave the proxy alone: apps need theirs, and the tests' guard is one

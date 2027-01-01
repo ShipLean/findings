@@ -1,0 +1,14 @@
+node_modules/
+dist/
+bin/
+obj/
+artifacts/
+test-results/
+playwright-report/
+TestResults/
+*.tgz
+*.user
+.vs/
+.idea/
+# Written from package.json by the build.
+js/src/version.ts
