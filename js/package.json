@@ -25,12 +25,14 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "npm run build && tsc -p tsconfig.test.json",
+    "size": "node scripts/size.mjs",
     "test": "npm run build && playwright test",
     "prepack": "npm run build"
   },
   "devDependencies": {
     "@playwright/test": "1.62.0",
     "@types/node": "24.19.5",
+    "esbuild": "0.28.2",
     "typescript": "7.1.2"
   }
 }

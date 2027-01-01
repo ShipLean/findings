@@ -13,6 +13,7 @@ javascript() {
   # In CI the browsers' system libraries are installed too, which needs root.
   npx playwright install ${CI:+--with-deps} chromium firefox webkit
   npm run typecheck
+  npm run size
   if [[ -n "${CI:-}" ]] || node -e "require('@playwright/test').webkit.launch().then((b) => b.close(), () => process.exit(1))"; then
     npx playwright test
   else
