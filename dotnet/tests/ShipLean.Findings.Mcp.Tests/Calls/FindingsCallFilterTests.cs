@@ -238,8 +238,17 @@ public class FindingsCallFilterTests
     [Test]
     public async Task Filter_WhenSignedOut_ShouldQueueNoPerson()
     {
+        var finding = await CountForAsync(null, new ClaimsIdentity());
+
+        finding.Person.ShouldBeNull();
+    }
+
+    [Test]
+    public async Task Filter_WhenAClaimIsOnAnIdentityThatIsNotSignedIn_ShouldNotUseIt()
+    {
         // An identity without an authentication type is not signed in, whatever it claims.
-        var finding = await CountForAsync(null, new ClaimsIdentity([new Claim("sub", "from-sub")]));
+        var finding = await CountForAsync(
+            null, new ClaimsIdentity("test"), new ClaimsIdentity([new Claim("sub", "from-sub")]));
 
         finding.Person.ShouldBeNull();
     }
@@ -318,14 +327,14 @@ public class FindingsCallFilterTests
     private static Task<Finding> CountForAsync(string? personClaim, params Claim[] claims) =>
         CountForAsync(personClaim, new ClaimsIdentity(claims, "test"));
 
-    private static async Task<Finding> CountForAsync(string? personClaim, ClaimsIdentity identity)
+    private static async Task<Finding> CountForAsync(string? personClaim, params ClaimsIdentity[] identities)
     {
         await using var app = await CallsApp.StartAsync(new CallsOptions([CallsApp.Tool("create_note", () => "made")])
         {
             PersonClaim = personClaim,
             Pipeline = web => web.Use((context, next) =>
             {
-                context.User = new ClaimsPrincipal(identity);
+                context.User = new ClaimsPrincipal(identities);
                 return next(context);
             }),
         });

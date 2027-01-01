@@ -85,6 +85,7 @@ public class FindingsContextTests
                 FindingsContext.Number(double.PositiveInfinity);
                 FindingsContext.Number(double.NegativeInfinity);
                 FindingsContext.Tag("nan", double.NaN);
+                FindingsContext.Tag("endless", double.PositiveInfinity);
                 FindingsContext.Tag("infinite", float.PositiveInfinity);
                 FindingsContext.Tag("half", Half.NegativeInfinity);
                 FindingsContext.Tag("nothing", null!);
