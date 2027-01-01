@@ -18,6 +18,7 @@ public static class FindingsServerBuilderExtensions
         ArgumentOutOfRangeException.ThrowIfGreaterThan(app.Length, 60);
 
         builder.Services.AddSingleton(new FindingsSetup(app, personClaim));
+        builder.Services.TryAddSingleton(new FindingsClock(TimeProvider.System));
         builder.Services.TryAddSingleton<FindingsSettings>();
         builder.Services.TryAddSingleton<FindingsQueue>();
         return builder.AddFindingsCalls().AddFindingsSending();

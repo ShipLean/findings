@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 namespace ShipLean.Findings.Mcp.Tests;
 
@@ -16,6 +17,18 @@ public class WithFindingsTests
         host.Services.GetRequiredService<FindingsSetup>().ShouldBe(new FindingsSetup("ExampleApp", "email"));
         host.Services.GetRequiredService<FindingsSettings>().Collector.ShouldBe(new Uri("http://127.0.0.1:9/v1/findings"));
         host.Services.GetRequiredService<FindingsQueue>().ShouldBeSameAs(host.Services.GetRequiredService<FindingsQueue>());
+    }
+
+    [Test]
+    public void WithFindings_WhenTheAppHasAClockOfItsOwn_ShouldKeepThePackagesApart()
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Configuration[FindingsSettings.COLLECTOR_KEY] = "http://127.0.0.1:9/v1/findings";
+        builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider());
+        builder.Services.AddMcpServer().WithFindings("ExampleApp");
+        using var host = builder.Build();
+
+        host.Services.GetRequiredService<FindingsClock>().Time.ShouldBeSameAs(TimeProvider.System);
     }
 
     [TestCase("")]
