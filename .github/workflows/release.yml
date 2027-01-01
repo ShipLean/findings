@@ -1,0 +1,77 @@
+name: release
+
+# A tag v1.2.3 publishes version 1.2.3 of both packages: @shiplean/findings to npm, ShipLean.Findings.Mcp to nuget.org.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Accept only v1.2.3
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a release tag: $GITHUB_REF_NAME"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: bash tests/run.sh
+      - run: bash tests/pack.sh "${GITHUB_REF_NAME#v}"
+      - run: bash tests/install.sh artifacts "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: artifacts/
+          if-no-files-found: error
+
+  # Trusted publishing, at both registries: GitHub proves who is publishing, so no key is stored. Only the two publish
+  # jobs may ask for that token, and they run none of the repository's code. Each login stays in this file's own job:
+  # the registries refuse one from a reusable workflow.
+
+  # npm needs a GitHub-hosted runner, Node 22.14 or later and npm 11.5.1 or later; Node 24 brings such an npm.
+  publish-npm:
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: artifacts
+      - name: Publish to npm
+        run: npm publish "./artifacts/shiplean-findings-${GITHUB_REF_NAME#v}.tgz" --access public
+
+  publish-nuget:
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: artifacts
+      # The key lasts an hour, so it is asked for just before the push.
+      - uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Push to nuget.org
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate

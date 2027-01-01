@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/ShipLean.Findings.Mcp/ShipLean.Findings.Mcp.csproj" />
+  <Project Path="tests/ShipLean.Findings.Mcp.Tests/ShipLean.Findings.Mcp.Tests.csproj" />
+</Solution>
