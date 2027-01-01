@@ -58,6 +58,7 @@ public class FindingsSenderTests
         request.Method.ShouldBe("POST");
         request.Path.ShouldBe("/v1/findings");
         request.Headers["content-type"].ShouldStartWith("application/json");
+        request.Headers["user-agent"].ShouldBe(FindingsLibrary.NAME);
     }
 
     [Test]
@@ -105,6 +106,21 @@ public class FindingsSenderTests
         // Full to the limit: the next batch's first event would not have fitted.
         var following = JsonNode.Parse(batches[1].Body)!["events"]![0]!.ToJsonString();
         (Encoding.UTF8.GetByteCount(batches[0].Body) + 1 + Encoding.UTF8.GetByteCount(following)).ShouldBeGreaterThan(60_000);
+    }
+
+    [TestCase(double.NaN)]
+    [TestCase(double.PositiveInfinity)]
+    public async Task Sender_WhenAnEventCannotBeWritten_ShouldDropItAndSendTheNext(double number)
+    {
+        await using var app = await SenderApp.StartAsync();
+        app.Queue.Add(SenderApp.Finding("unwritable") with { Number = number }).ShouldBeTrue();
+        app.Add("good");
+
+        // The send's own time limit is the next wait: not a pause.
+        await app.GatherAsync();
+
+        (await app.NextNamesAsync()).ShouldBe(["good"]);
+        app.Queue.Reader.Count.ShouldBe(0);
     }
 
     [Test]
@@ -178,6 +194,47 @@ public class FindingsSenderTests
         app.Time.Advance(TimeSpan.FromMinutes(1));
 
         (await app.NextNamesAsync()).ShouldBe(["after"]);
+    }
+
+    [Test]
+    public async Task Sender_WhenRedirected_ShouldNotFollow()
+    {
+        await using var elsewhere = await StubCollector.StartAsync();
+        await using var redirecting = await HeaderCollector.StartAsync(307, "Location", elsewhere.Url.ToString());
+        await using var app = await SenderApp.StartAsync(
+            builder => builder.Configuration[FindingsSettings.COLLECTOR_KEY] = redirecting.Url.ToString());
+        app.Add("stays_here");
+        await app.GatherAsync();
+
+        await app.WaitingAsync(TimeSpan.FromMinutes(1));
+        elsewhere.Requests.ShouldBeEmpty();
+
+        // A client that follows does reach the second address, so ours would have been seen there.
+        using var following = new HttpClient();
+        using var answer = await following.PostAsync(redirecting.Url, new StringContent("{}"), app.Patience);
+        elsewhere.Requests.Count.ShouldBe(1);
+    }
+
+    [Test]
+    public async Task Sender_WhenTheCollectorSetsACookie_ShouldNotSendItBack()
+    {
+        await using var collector = await HeaderCollector.StartAsync(204, "Set-Cookie", "seen=1; Path=/");
+        await using var app = await SenderApp.StartAsync(
+            builder => builder.Configuration[FindingsSettings.COLLECTOR_KEY] = collector.Url.ToString());
+
+        // Two batches, the second sent after the first was answered.
+        Enumerable.Range(0, 101).Count(_ => app.Queue.Add(SenderApp.Finding("event"))).ShouldBe(101);
+        await app.GatherAsync();
+
+        (await collector.NextCookieAsync(app.Patience)).ShouldBeEmpty();
+        (await collector.NextCookieAsync(app.Patience)).ShouldBeEmpty();
+
+        // A client that keeps cookies does send this one back.
+        using var keeping = new HttpClient();
+        using var first = await keeping.PostAsync(collector.Url, new StringContent("{}"), app.Patience);
+        using var second = await keeping.PostAsync(collector.Url, new StringContent("{}"), app.Patience);
+        (await collector.NextCookieAsync(app.Patience)).ShouldBeEmpty();
+        (await collector.NextCookieAsync(app.Patience)).ShouldBe("seen=1");
     }
 
     [Test]

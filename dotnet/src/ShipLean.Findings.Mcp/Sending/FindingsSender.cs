@@ -69,6 +69,9 @@ internal sealed class FindingsSender : BackgroundService
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
+
+        // What is in front of a collector may refuse a request that doesn't say what sent it.
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd(FindingsLibrary.NAME);
     }
 
     public override Task StartAsync(CancellationToken cancellationToken)
@@ -190,8 +193,15 @@ internal sealed class FindingsSender : BackgroundService
         {
             while (events.Count < MAX_EVENTS && _queue.Reader.TryPeek(out var finding))
             {
-                var next = Event(finding);
-                var added = JsonSerializer.SerializeToUtf8Bytes(next, JSON).Length + (events.Count == 0 ? 0 : 1);
+                // One that can't be written, such as a number that isn't finite, is taken out and left behind: kept, it
+                // would fail every later send too.
+                if (!TryWrite(finding, out var next, out var length))
+                {
+                    _queue.Reader.TryRead(out _);
+                    continue;
+                }
+
+                var added = length + (events.Count == 0 ? 0 : 1);
                 if (size + added > MAX_BYTES && events.Count > 0)
                 {
                     break;
@@ -211,16 +221,30 @@ internal sealed class FindingsSender : BackgroundService
         return events.Count == 0 ? [] : JsonSerializer.SerializeToUtf8Bytes(empty with { Events = events }, JSON);
     }
 
-    private static FindingsBatchEvent Event(Finding finding) => new(
-        finding.Name,
-        finding.Number,
-        finding.Tags,
-        finding.At.ToUnixTimeMilliseconds(),
-        finding.Installation,
-        finding.Person,
-        finding.Outcome,
-        finding.DurationMs,
-        finding.Agent);
+    /// <summary>The finding as the batch holds it, and its length there. False when it can't be written as JSON.</summary>
+    private static bool TryWrite(Finding finding, out FindingsBatchEvent written, out int length)
+    {
+        written = new FindingsBatchEvent(
+            finding.Name,
+            finding.Number,
+            finding.Tags,
+            finding.At.ToUnixTimeMilliseconds(),
+            finding.Installation,
+            finding.Person,
+            finding.Outcome,
+            finding.DurationMs,
+            finding.Agent);
+        try
+        {
+            length = JsonSerializer.SerializeToUtf8Bytes(written, JSON).Length;
+            return true;
+        }
+        catch (Exception)
+        {
+            length = 0;
+            return false;
+        }
+    }
 
     private void Drop()
     {
