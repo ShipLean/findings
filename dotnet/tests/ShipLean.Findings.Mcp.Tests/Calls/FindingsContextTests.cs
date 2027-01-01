@@ -141,12 +141,21 @@ public class FindingsContextTests
         const int rounds = 20_000;
         var bag = new FindingsBag();
         var wrong = 0;
+        var started = 0;
         using var together = new Barrier(2, _ =>
         {
             // Both are waiting here: ten tags were added to the bag, and the next round gets an empty one.
-            if (bag.Copy().Tags is { Count: not 10 })
+            try
             {
-                wrong++;
+                if (bag.Copy().Tags is { Count: not 10 })
+                {
+                    Interlocked.Increment(ref wrong);
+                }
+            }
+            catch (Exception)
+            {
+                // A dictionary that two threads wrote at once may not copy.
+                Interlocked.Increment(ref wrong);
             }
 
             bag = new FindingsBag();
@@ -156,6 +165,15 @@ public class FindingsContextTests
             for (var round = 0; round < rounds; round++)
             {
                 together.SignalAndWait();
+
+                // One of the two wakes from the barrier later than the other, so they meet once more without sleeping.
+                Interlocked.Increment(ref started);
+                var spin = default(SpinWait);
+                while (Volatile.Read(ref started) < 2 * (round + 1))
+                {
+                    spin.SpinOnce(sleep1Threshold: -1);
+                }
+
                 try
                 {
                     foreach (var name in names)
