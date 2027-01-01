@@ -35,8 +35,9 @@ findings.track('theme.changed', undefined, { variant: 'A' });
 | Number | A finite number |
 | Tags | Keys of 1 to 40 characters. Values: a string of at most 100 characters, a finite number or a boolean |
 | Whole event | At most 400 characters as JSON |
+| Any name or text | No U+0000, and no half of a surrogate pair, such as an emoji cut in two by `slice()` |
 
-An event that breaks a rule is dropped, and the console gets one warning for the page, for the first one.
+An event that breaks a rule is dropped. A `person` over 200 characters, or with such text, is left out: the uses are still counted, without a person. The console gets one warning for the page, for the first of these.
 
 ## Content security policy
 

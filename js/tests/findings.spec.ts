@@ -88,8 +88,12 @@ test('track: what waits is sent when the page is hidden, not when it is shown', 
   await hide(page, 'visible');
   expect(await sentCount(page)).toBe(0);
   await hide(page, 'hidden');
-
   expect(await sentCount(page)).toBe(1);
+
+  // A page can be left without being hidden first.
+  await track(page, 'deck.shared');
+  await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide')));
+  expect(await sentCount(page)).toBe(2);
 });
 
 test('the request: no cookie, no preflight, and the body of contract/batch-js.json', async ({
@@ -303,6 +307,13 @@ const dropped: [why: string, call: string][] = [
   ['bad name', `track('.first')`],
   ['bad name', `track('n'.repeat(101))`],
   ['bad name', `track(7)`],
+  ['bad name', `track('e\\0')`],
+  ['bad name', `track('e' + '😀'.slice(0, 1))`],
+  ['bad tags', `track('e', 1, { 't\\0': 1 })`],
+  ['bad tags', `track('e', 1, { ['t' + '😀'.slice(0, 1)]: 1 })`],
+  ['bad tags', `track('e', 1, { t: 'v\\0' })`],
+  ['bad tags', `track('e', 1, { t: '😀'.slice(0, 1) })`],
+  ['bad tags', `track('e', 1, { t: '😀'.slice(1) })`],
   ['bad number', `track('e', NaN)`],
   ['bad number', `track('e', Infinity)`],
   ['bad number', `track('e', -Infinity)`],
@@ -348,7 +359,7 @@ test('track: a bad name is dropped and the others are sent', async ({ page, app,
   await track(page, 'Deck._:/-9', 'bad name', longest);
   await page.evaluate(() => {
     const ten = Object.fromEntries([...Array(8).keys()].map((index) => [`k${index}`, index]));
-    const tags = { ...ten, ['k'.repeat(40)]: false, long: 'v'.repeat(100), unset: undefined as unknown as string };
+    const tags = { ...ten, ['k'.repeat(40)]: false, long: '😀'.repeat(50), unset: undefined as unknown as string };
     window.findings.track('limits', undefined, tags);
     tags.k0 = 99; // what was tracked stays as it was
     window.findings.track('nulls', null as unknown as number, null as unknown as Record<string, string>);
@@ -361,6 +372,41 @@ test('track: a bad name is dropped and the others are sent', async ({ page, app,
   expect(batch!.events[2]!.tags!.k0).toBe(0);
   expect(Object.keys(batch!.events[3]!)).toEqual(['name', 'at']);
   expect(seen.warnings).toHaveLength(1);
+});
+
+for (const [what, id] of [
+  ['one of 201 characters', 'p'.repeat(201)],
+  ['one with U+0000', 'p\0'],
+  ['one with half a surrogate pair', `p${'😀'.slice(0, 1)}`],
+] as const) {
+  test(`a person's id that can't be sent is left out, and the events still go: ${what}`, async ({
+    page,
+    app,
+    collector,
+  }) => {
+    const seen = watch(page);
+    await stopClock(page);
+    await open(page, app.url);
+    await track(page, 'app.opened');
+
+    await start(page, collector.url, id);
+    await page.clock.runFor(10_000);
+
+    const [batch] = await batches(page);
+    expect(names(batch)).toEqual(['app.opened']);
+    expect(Object.keys(batch!)).toEqual(['app', 'library', 'sent', 'events']);
+    expect(seen.warnings).toEqual(['findings: person id left out: too long or unreadable text']);
+  });
+}
+
+test("a person's id of 200 characters is sent whole, emoji included", async ({ page, app, collector }) => {
+  await stopClock(page);
+  await open(page, app.url);
+  await start(page, collector.url, '😀'.repeat(100));
+  await track(page, 'deck.exported');
+  await page.clock.runFor(10_000);
+
+  expect((await batches(page))[0]!.person).toBe('😀'.repeat(100));
 });
 
 test('a change of person: what waited goes out under the first one', async ({ page, app, collector }) => {

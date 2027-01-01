@@ -14,20 +14,22 @@ const LONGEST_PAUSE = 3_600_000;
 const MAX_EVENTS = 50;
 const MAX_CHARS = 400; // 50 events of 400 characters, 3 bytes each at most, stay under the 64 KiB of keepalive
 const NAME = /^[a-z\d][\w.:/-]{0,99}$/i;
+// U+0000, or half a surrogate pair such as an emoji cut in two: the collector would refuse the whole batch.
+const UNSTORABLE = /[\0\p{Cs}]/u;
 
 // Each event is kept as finished JSON: one that can't be written never gets in, and can't block the ones behind it.
 const queue: string[] = [];
 let app: string;
 let collector: string;
-let person: string | undefined;
+let person: string | undefined; // undefined before start, '' when the id can't be sent
 let timer: ReturnType<typeof setTimeout> | undefined;
 let pause: ReturnType<typeof setTimeout> | undefined;
 let failures = 0;
 let warned = false;
 
-function drop(why: string): void {
+function warn(what: string): void {
   try {
-    if (!warned) console.warn(`findings: event dropped: ${why}`);
+    if (!warned) console.warn(`findings: ${what}`);
     warned = true;
   } catch {}
 }
@@ -41,7 +43,7 @@ function send(): void {
     clearTimeout(timer);
     timer = undefined;
     if (person === undefined || !queue.length) return;
-    const head = JSON.stringify({ app, library: LIBRARY, person, sent: Date.now() });
+    const head = JSON.stringify({ app, library: LIBRARY, person: person || undefined, sent: Date.now() });
     fetch(collector, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' }, // no preflight
@@ -92,8 +94,13 @@ export const findings = {
       // A server that renders the page would mix up everyone it serves.
       if (typeof window === 'undefined') return;
       const id = options.person;
-      const next = typeof id === 'string' || Number.isFinite(id) ? String(id).slice(0, 200) : '';
-      if (!next) return;
+      if (id === '' || (typeof id !== 'string' && !Number.isFinite(id))) return;
+      let next = String(id);
+      // An id that can't be sent is left out, not cut: cut ids could count two people as one.
+      if (next.length > 200 || UNSTORABLE.test(next)) {
+        next = '';
+        warn('person id left out: too long or unreadable text');
+      }
       const nextApp = String(options.app);
       const nextCollector = String(options.collector ?? COLLECTOR);
       if (person !== next) send(); // what waits belongs to the person before
@@ -110,8 +117,8 @@ export const findings = {
   track(name: string, number?: number, tags?: Tags): void {
     try {
       if (typeof window === 'undefined' || queue.length >= MAX_EVENTS) return;
-      if (typeof name !== 'string' || !NAME.test(name)) return drop('bad name');
-      if (number != null && !Number.isFinite(number)) return drop('bad number');
+      if (typeof name !== 'string' || !NAME.test(name)) return warn('event dropped: bad name');
+      if (number != null && !Number.isFinite(number)) return warn('event dropped: bad number');
       // Read once, so that what is checked is what is sent.
       const entries = tags == null ? undefined : Object.entries(tags).filter(([, value]) => value !== undefined);
       if (
@@ -123,23 +130,24 @@ export const findings = {
             ([key, value]) =>
               key &&
               key.length <= 40 &&
+              !UNSTORABLE.test(key) &&
               (typeof value === 'string'
-                ? value.length <= 100
+                ? value.length <= 100 && !UNSTORABLE.test(value)
                 : typeof value === 'boolean' || Number.isFinite(value)),
           ))
       )
-        return drop('bad tags');
+        return warn('event dropped: bad tags');
       const event = JSON.stringify({
         name,
         number: number ?? undefined,
         tags: entries && Object.fromEntries(entries),
         at: Date.now(),
       });
-      if (event.length > MAX_CHARS) return drop(`over ${MAX_CHARS} characters`);
+      if (event.length > MAX_CHARS) return warn(`event dropped: over ${MAX_CHARS} characters`);
       queue.push(event);
       schedule();
     } catch {
-      drop('it could not be read');
+      warn('event dropped: it could not be read');
     }
   },
 };
