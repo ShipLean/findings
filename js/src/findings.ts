@@ -29,8 +29,9 @@ let warned = false;
 
 function warn(what: string): void {
   try {
-    if (!warned) console.warn(`findings: ${what}`);
-    warned = true;
+    if (warned) return;
+    warned = true; // first: a wrapped console may call track
+    console.warn(`findings: ${what}`);
   } catch {}
 }
 
@@ -49,6 +50,7 @@ function send(): void {
       headers: { 'Content-Type': 'text/plain' }, // no preflight
       body: `${head.slice(0, -1)},"events":[${queue.splice(0)}]}`,
       keepalive: true, // finishes after the page is gone
+      referrerPolicy: 'no-referrer', // the page's address may hold secrets; Origin is still sent
       credentials: 'omit', // no cookies
       signal: AbortSignal.timeout?.(WAIT),
     }).then(
@@ -62,6 +64,7 @@ function send(): void {
 
 /** A failed batch is gone. What waits, and what comes after, is held until the pause ends. */
 function settle(ok: boolean): void {
+  if (!ok && pause) return; // requests that fail in one outage count as one failure
   failures = ok ? 0 : failures + 1;
   clearTimeout(pause);
   pause = undefined;
@@ -93,17 +96,23 @@ export const findings = {
     try {
       // A server that renders the page would mix up everyone it serves.
       if (typeof window === 'undefined') return;
-      const id = options.person;
-      if (id === '' || (typeof id !== 'string' && !Number.isFinite(id))) return;
+      const id = options?.person;
+      if (id === '' || (typeof id !== 'string' && !Number.isFinite(id))) return warn('not started: no person');
+      const name = options.app;
+      const nextApp = typeof name === 'string' ? name.trim() : '';
+      if (!nextApp || nextApp.length > 60 || UNSTORABLE.test(nextApp)) return warn('not started: bad app');
       let next = String(id);
       // An id that can't be sent is left out, not cut: cut ids could count two people as one.
       if (next.length > 200 || UNSTORABLE.test(next)) {
         next = '';
         warn('person id left out: too long or unreadable text');
       }
-      const nextApp = String(options.app);
       const nextCollector = String(options.collector ?? COLLECTOR);
-      if (person !== next) send(); // what waits belongs to the person before
+      // What waits belongs to the person before. During a pause it can't be sent, so it is dropped.
+      if (person !== next) {
+        if (pause) queue.length = 0;
+        else send();
+      }
       person = next;
       app = nextApp;
       collector = nextCollector;
@@ -119,13 +128,13 @@ export const findings = {
       if (typeof window === 'undefined' || queue.length >= MAX_EVENTS) return;
       if (typeof name !== 'string' || !NAME.test(name)) return warn('event dropped: bad name');
       if (number != null && !Number.isFinite(number)) return warn('event dropped: bad number');
+      // Checked first, because Object.entries would expand a long string.
+      if (tags != null && (typeof tags !== 'object' || Array.isArray(tags))) return warn('event dropped: bad tags');
       // Read once, so that what is checked is what is sent.
       const entries = tags == null ? undefined : Object.entries(tags).filter(([, value]) => value !== undefined);
       if (
         entries &&
-        (typeof tags !== 'object' ||
-          Array.isArray(tags) ||
-          entries.length > 10 ||
+        (entries.length > 10 ||
           !entries.every(
             ([key, value]) =>
               key &&

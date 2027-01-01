@@ -20,7 +20,7 @@ findings.start({ app: 'ExampleApp', person: user.id });
 findings.track('deck.exported');
 ```
 
-`app` is your app's name, as set in the ShipLean project that collects it. `person` is your own id for the person; the collector keeps only a hash of it. `collector` is the address to send to, and is `https://shiplean.app/v1/findings` unless you give another.
+`app` is your app's name, as set in the ShipLean project that collects it: 1 to 60 characters, not counting spaces at either end, with no U+0000 and no half of a surrogate pair. `person` is your own id for the person; the collector keeps only a hash of it. `collector` is the address to send to, and is `https://shiplean.app/v1/findings` unless you give another.
 
 A use can carry a number and up to 10 tags, such as the variant of an A/B test:
 
@@ -37,7 +37,9 @@ findings.track('theme.changed', undefined, { variant: 'A' });
 | Whole event | At most 400 characters as JSON |
 | Any name or text | No U+0000, and no half of a surrogate pair, such as an emoji cut in two by `slice()` |
 
-An event that breaks a rule is dropped. A `person` over 200 characters, or with such text, is left out: the uses are still counted, without a person. The console gets one warning for the page, for the first of these.
+An event that breaks a rule is dropped. A `person` over 200 characters, or with such text, is left out: the uses are still counted, without a person. Without a usable `app`, or without a `person`, `start` does not start. The console gets one warning for the page, for the first of these.
+
+After someone signs out without a reload, uses still go out under the person before, until `start` names another. Reload the page on sign-out.
 
 ## Content security policy
 
@@ -51,7 +53,7 @@ connect-src 'self' https://shiplean.app
 
 - The app's name, the library's version and the person's id.
 - For each use: its name, its number and tags if you gave them, and the time.
-- What the browser adds to any request: your app's address as `Origin`, which tells installations apart, the `User-Agent`, the language, and the IP address it comes from.
+- What the browser adds to any request (never the page's address as `Referer`): your app's address as `Origin`, which tells installations apart, the `User-Agent`, the language, and the IP address it comes from.
 
 No cookies, and nothing is collected by itself: no page views, clicks or errors. Don't put names, email addresses or text people wrote into names or tags.
 
@@ -65,8 +67,8 @@ The library sends from every host, `localhost` and automated tests included. Hav
 
 - Events wait in memory, at most 50; the next one is dropped. What you track before `start` is sent under the person `start` names.
 - One request goes 10 seconds after the first waiting event, and one when the page is hidden or left.
-- When `start` names another person, what waits is sent at once under the earlier one.
-- Anything but a `204` within 10 seconds drops that request's events. Nothing is sent again. The library then pauses for 1 minute, doubling each time up to 1 hour, until a request succeeds.
+- When `start` names another person, what waits is sent at once under the earlier one. During a pause it is dropped instead.
+- Anything but a `204` within 10 seconds drops that request's events. Nothing is sent again. The library then pauses for 1 minute, doubling each time up to 1 hour, until a request succeeds. Requests that fail during a pause don't lengthen it.
 - It never throws, and nothing waits for the collector.
 - On a server that renders the page there is no `window`, and it does nothing.
 
@@ -74,5 +76,6 @@ The library sends from every host, `localhost` and automated tests included. Hav
 
 - The counts are not totals. Ad blockers, company networks and security policies can stop the requests.
 - What waits is lost if the browser crashes. On iPhone and iPad, closing a tab may not tell the page at all.
+- A browser shares 64 KB between all of a page's requests that may outlive it, so a second large batch sent while one is under way can be lost.
 - Firefox before 133 ignores `keepalive`, so it may lose what is sent as the page is left.
 - Nothing is stored on the device, so a page that is offline loses what it can't send.

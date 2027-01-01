@@ -138,6 +138,30 @@ test('the request: no cookie, no preflight, and the body of contract/batch-js.js
   expect((await (await sameOrigin).allHeaders()).cookie).toBeUndefined();
 });
 
+test('the request: no Referer from a page that would send its whole address, and still an Origin', async ({
+  page,
+  app,
+  collector,
+}) => {
+  await stopClock(page);
+  await open(page, `${app.url}private/doc?token=secret`);
+  await page.evaluate(() => {
+    const policy = Object.assign(document.createElement('meta'), { name: 'referrer', content: 'unsafe-url' });
+    document.head.append(policy);
+  });
+  // The page's own requests do carry it.
+  await page.evaluate((url) => fetch(url, { method: 'POST' }).catch(() => 0), collector.url);
+  expect((await collector.received(1))[0]!.headers.referer).toContain('/private/doc?token=secret');
+
+  await start(page, collector.url);
+  await track(page, 'deck.exported');
+  await hide(page, 'hidden');
+
+  const [, request] = await collector.received(2);
+  expect(request!.headers.referer).toBeUndefined();
+  expect(request!.headers.origin).toBe(new URL(app.url).origin);
+});
+
 test('start: sends from localhost and under test automation', async ({ page, app, collector }) => {
   await stopClock(page);
   await open(page, app.url.replace('127.0.0.1', 'localhost'));
@@ -188,7 +212,8 @@ test('before start: events wait, and none is sent without start', async ({ page,
   expect(batch!.person).toBe('0');
 });
 
-test('start: no person, no sending', async ({ page, app, collector }) => {
+test('start: no person, no sending, and a warning', async ({ page, app, collector }) => {
+  const seen = watch(page);
   await stopClock(page);
   await open(page, app.url);
 
@@ -200,6 +225,7 @@ test('start: no person, no sending', async ({ page, app, collector }) => {
   }, collector.url);
   await page.clock.runFor(60_000);
   expect(await sentCount(page)).toBe(0);
+  expect(seen.warnings).toEqual(['findings: not started: no person']);
 
   await start(page, collector.url);
   await page.clock.runFor(10_000);
@@ -253,6 +279,207 @@ test('a failure: the batch is dropped, then a pause of 1 minute, 2 minutes, up t
   await sendsAfter(10_000, 'refused');
   await track(page, 'again');
   await sendsAfter(60_000, 'again'); // the success started the pauses over
+});
+
+for (const [what, bad] of [
+  ['missing', undefined],
+  ['not a string', 7],
+  ['blank', '   '],
+  ['61 characters', 'a'.repeat(61)],
+  ['with U+0000', 'a\0'],
+  ['with half a surrogate pair', `a${'😀'.slice(0, 1)}`],
+] as const) {
+  test(`start: an app that is ${what} doesn't start, and warns`, async ({ page, app, collector }) => {
+    const seen = watch(page);
+    await stopClock(page);
+    await open(page, app.url);
+
+    await page.evaluate(
+      ([name, url]) => window.findings.start({ app: name as string, person: 'p1', collector: url as string }),
+      [bad, collector.url] as const,
+    );
+    await track(page, 'deck.exported');
+    await page.clock.runFor(60_000);
+
+    expect(await sentCount(page)).toBe(0);
+    expect(seen.warnings).toEqual(['findings: not started: bad app']);
+  });
+}
+
+test('start: an app of 60 characters is sent, without the spaces around it', async ({ page, app, collector }) => {
+  await stopClock(page);
+  await open(page, app.url);
+  await page.evaluate(
+    (url) => window.findings.start({ app: `  ${'a'.repeat(60)}  `, person: 'p1', collector: url }),
+    collector.url,
+  );
+  await track(page, 'deck.exported');
+  await page.clock.runFor(10_000);
+
+  expect((await batches(page))[0]!.app).toBe('a'.repeat(60));
+});
+
+test('a failure: leaving during the pause sends nothing', async ({ page, app, collector }) => {
+  collector.answer(500);
+  await stopClock(page);
+  await open(page, app.url);
+  await start(page, collector.url);
+  await track(page, 'first');
+  await page.clock.runFor(10_000);
+  await expect.poll(() => page.evaluate(() => window.settled)).toBe(1);
+
+  await track(page, 'second');
+  await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide')));
+  await hide(page, 'hidden');
+
+  expect(await sentCount(page)).toBe(1);
+});
+
+test('a failure: a request that times out counts as one', async ({ page, app, collector }) => {
+  collector.hang();
+  await stopClock(page);
+  await open(page, app.url);
+  // The browser's timeout isn't on the test's clock, so the test says when it ends.
+  await page.evaluate(() => {
+    const controller = new AbortController();
+    AbortSignal.timeout = () => controller.signal;
+    addEventListener('timeout', () => controller.abort(new DOMException('', 'TimeoutError')));
+  });
+  await start(page, collector.url);
+  await track(page, 'first');
+  await page.clock.runFor(10_000);
+  await collector.received(1);
+  await page.evaluate(() => dispatchEvent(new Event('timeout')));
+  await expect.poll(() => page.evaluate(() => window.settled)).toBe(1);
+
+  await track(page, 'second');
+  await page.clock.runFor(59_999);
+  expect(await sentCount(page)).toBe(1);
+  await page.clock.runFor(1);
+  expect(await sentCount(page)).toBe(2);
+});
+
+test('a failure: requests that fail in one outage pause for 1 minute, not more', async ({ page, app }) => {
+  await stopClock(page);
+  await open(page, app.url);
+  await page.evaluate(() => {
+    const unanswered: ((response: Response) => void)[] = [];
+    window.fetch = (input) => {
+      window.sent.push({ url: String(input), body: '' });
+      return new Promise((resolve) => unanswered.push(resolve));
+    };
+    addEventListener('outage', () => unanswered.splice(0).forEach((answer) => answer(new Response('', { status: 500 }))));
+    window.findings.start({ app: 'ExampleApp', person: 'p1' });
+  });
+  for (let index = 0; index < 5; index++) {
+    await track(page, 'deck.exported');
+    await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide')));
+  }
+  expect(await sentCount(page)).toBe(5);
+
+  await page.evaluate(() => dispatchEvent(new Event('outage')));
+  await track(page, 'later');
+  await page.clock.runFor(59_999);
+  expect(await sentCount(page)).toBe(5);
+  await page.clock.runFor(1);
+
+  expect(await sentCount(page)).toBe(6);
+});
+
+test('a change of person during a pause: what waited is dropped, and nothing is sent', async ({
+  page,
+  app,
+  collector,
+}) => {
+  collector.answer(500);
+  await stopClock(page);
+  await open(page, app.url);
+  await start(page, collector.url, 'person0');
+  await track(page, 'first');
+  await page.clock.runFor(10_000);
+  await expect.poll(() => page.evaluate(() => window.settled)).toBe(1);
+
+  for (let index = 1; index <= 20; index++) {
+    await track(page, `by.person${index - 1}`);
+    await start(page, collector.url, `person${index}`);
+  }
+  expect(await sentCount(page)).toBe(1);
+
+  await track(page, 'by.person20');
+  await page.clock.runFor(60_000);
+
+  expect(await sentCount(page)).toBe(2);
+  const last = (await batches(page))[1]!;
+  expect([last.person, names(last)]).toEqual(['person20', ['by.person20']]);
+});
+
+test('the limit: an event of 400 characters is kept, one of 401 is dropped', async ({ page, app, collector }) => {
+  const seen = watch(page);
+  await stopClock(page);
+  await open(page, app.url);
+  await start(page, collector.url);
+
+  // Four tags fill what the rest of the event leaves of the length asked for.
+  await page.evaluate(() => {
+    const event = (name: string, length: number) => {
+      const tags = { a: '', b: '', c: '', d: '' };
+      let left = length - JSON.stringify({ name, tags, at: Date.now() }).length;
+      for (const key of ['a', 'b', 'c', 'd'] as const) {
+        tags[key] = 'v'.repeat(Math.min(left, 100));
+        left -= tags[key].length;
+      }
+      window.findings.track(name, undefined, tags);
+    };
+    event('over', 401);
+    event('full', 400);
+  });
+  await page.clock.runFor(10_000);
+
+  const [batch] = await batches(page);
+  expect(names(batch)).toEqual(['full']);
+  expect(JSON.stringify(batch!.events[0])).toHaveLength(400);
+  expect(seen.warnings).toEqual(['findings: event dropped: over 400 characters']);
+});
+
+test('a wrapped console that tracks is warned once, and does not recurse', async ({ page, app, collector }) => {
+  await stopClock(page);
+  await open(page, app.url);
+  await start(page, collector.url);
+
+  const calls = await page.evaluate(() => {
+    let count = 0;
+    console.warn = () => {
+      count++;
+      window.findings.track('bad name');
+    };
+    window.findings.track('bad name');
+    return count;
+  });
+
+  expect(calls).toBe(1);
+});
+
+test('track: tags that are a string or an array are never expanded', async ({ page, app, collector }) => {
+  await stopClock(page);
+  await open(page, app.url);
+  await start(page, collector.url);
+
+  const expanded = await page.evaluate(() => {
+    const entries = Object.entries;
+    const seen: unknown[] = [];
+    Object.entries = (value: object) => {
+      seen.push(value);
+      return entries(value);
+    };
+    const track = window.findings.track as (name: string, number?: number, tags?: unknown) => void;
+    track('string', 1, 'v'.repeat(1000));
+    track('array', 1, ['v']);
+    track('object', 1, { a: 1 });
+    Object.entries = entries; // Playwright reads the answer with it
+    return seen;
+  });
+
+  expect(expanded).toEqual([{ a: 1 }]);
 });
 
 test('a collector that hangs: leaving the page is not held up', async ({ page, app, collector }) => {
