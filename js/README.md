@@ -64,10 +64,10 @@ Don't call `findings.start`. Nothing is sent without it. Give your app's admin a
 The library sends from every host, `localhost` and automated tests included. Keep your tests off other hosts with a proxy that isn't there, in `playwright.config.ts`:
 
 ```ts
-use: { proxy: { server: 'http://127.0.0.1:9', bypass: 'localhost,127.0.0.1' } },
+use: { launchOptions: { proxy: { server: 'http://127.0.0.1:9', bypass: 'localhost,127.0.0.1' } } },
 ```
 
-`page.route` and `context.route` aren't enough: they miss the request that goes out as a page is left.
+`page.route` and `context.route` aren't enough: they miss the request that goes out as a page is left. Firefox drops a proxy set directly in `use` as a context closes.
 
 ## How it sends
 
