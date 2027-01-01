@@ -112,8 +112,8 @@ test('the request: no cookie, no preflight, and the body of contract/batch-js.js
 
   const run = async (url: string) => {
     await page.evaluate((to) => {
-      window.findings.start({ app: 'SlideWorks', person: '7b1e0f52-0c7e-4a0e-9d5f-3f1c2a6b8d10', collector: to });
-      window.findings.track('deck.exported', 12, { format: 'pdf', variant: 'B' });
+      window.findings.start({ app: 'Notes App', person: '7b1e0f52-0c7e-4a0e-9d5f-3f1c2a6b8d10', collector: to });
+      window.findings.track('note.exported', 12, { format: 'pdf', variant: 'B' });
     }, url);
     await page.clock.setSystemTime(1798695670100);
     await hide(page, 'hidden');
