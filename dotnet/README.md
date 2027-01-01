@@ -43,7 +43,7 @@ The person is the signed-in user's id. Name the claim that holds it:
 .WithFindings("ExampleApp", personClaim: "user_id")
 ```
 
-Without a named claim, or when the user doesn't have it, `sub` is used, then the name identifier. Signed out, no person is sent. An id over 200 characters, or one that holds U+0000, is left out.
+Only that claim is used then: a user without it is counted without a person. With no claim named, `sub` is used, then the name identifier. The id is sent as it is, so it must never be an email address or a user name. Signed out, no person is sent. An id over 200 characters, or one that holds U+0000, is left out.
 
 ## Tags and a number
 

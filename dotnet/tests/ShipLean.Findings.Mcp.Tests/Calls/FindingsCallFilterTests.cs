@@ -291,6 +291,18 @@ public class FindingsCallFilterTests
         finding.Person.ShouldBe("from-the-named-claim");
     }
 
+    // An app names a claim when its sub is an email address, so sub must not go out in its place.
+    [TestCase(null)]
+    [TestCase("")]
+    public async Task Filter_WhenTheUserLacksTheNamedClaim_ShouldQueueNoPerson(string? named)
+    {
+        Claim[] others = [new("sub", "from-sub"), new(ClaimTypes.NameIdentifier, "from-the-identifier")];
+
+        var finding = await CountForAsync("user_id", named is null ? others : [.. others, new("user_id", named)]);
+
+        finding.Person.ShouldBeNull();
+    }
+
     [Test]
     public async Task Filter_WhenNoPersonClaimIsNamed_ShouldUseSub()
     {

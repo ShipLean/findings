@@ -9,7 +9,8 @@ public static class FindingsServerBuilderExtensions
     /// <param name="builder">The app's MCP server.</param>
     /// <param name="app">The app's name, at most 60 characters: the same in every installation.</param>
     /// <param name="personClaim">
-    /// The claim that holds the signed-in person's id. Without it: <c>sub</c>, then the name identifier.
+    /// The claim that holds the signed-in person's id, and the only one used: a user without it is counted without a person.
+    /// Left out: <c>sub</c>, then the name identifier.
     /// </param>
     public static IMcpServerBuilder WithFindings(this IMcpServerBuilder builder, string app, string? personClaim = null)
     {

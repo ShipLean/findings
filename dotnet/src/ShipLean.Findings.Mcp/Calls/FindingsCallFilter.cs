@@ -129,12 +129,14 @@ internal static partial class FindingsCallFilter
 
     /// <summary>
     /// The signed-in person's id. Null when signed out, and for one that can't be sent as it is, being too long or
-    /// holding U+0000: changed, it could be another's.
+    /// holding U+0000: changed, it could be another's. A named claim stands alone: an app names one when the others hold
+    /// what mustn't be sent, such as an email address.
     /// </summary>
     private static string? Person(ClaimsPrincipal? user, string? named)
     {
         var claims = user?.Identities.Where(identity => identity.IsAuthenticated).SelectMany(identity => identity.Claims).ToList() ?? [];
-        var person = new[] { named, "sub", ClaimTypes.NameIdentifier }
+        string[] types = string.IsNullOrEmpty(named) ? ["sub", ClaimTypes.NameIdentifier] : [named];
+        var person = types
             .Select(type => claims.Find(claim => claim.Type == type)?.Value)
             .FirstOrDefault(value => !string.IsNullOrEmpty(value));
         return person is { Length: <= MAX_PERSON } && !person.Contains('\0', StringComparison.Ordinal) ? person : null;
