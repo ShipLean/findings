@@ -27,7 +27,7 @@ const hide = (page: Page, state: 'hidden' | 'visible') =>
 
 /** A clock that stands still until the test moves it. */
 async function stopClock(page: Page, at = Date.UTC(2027, 0, 1)): Promise<void> {
-  await page.clock.install({ time: at - 1000 });
+  await page.clock.install({ time: at - 3_600_000 }); // time runs until the pause, however long that takes
   await page.clock.pauseAt(at);
 }
 
@@ -63,7 +63,7 @@ test('track: 50 events go out as one request, 10 seconds after the first', async
 for (const [how, leave] of [
   ['a link is followed', (page: Page, url: string) => page.evaluate((next) => location.assign(next), `${url}next`)],
   ['it is reloaded', (page: Page) => page.reload()],
-  ['the tab is closed', (page: Page) => page.close({ runBeforeUnload: true })],
+  ['the tab is closed', (page: Page) => page.close()], // with runBeforeUnload, WebKit doesn't close at all
 ] as const) {
   test(`track: what waits is sent when the page is left: ${how}`, async ({ page, app, collector }) => {
     await stopClock(page); // the 10 seconds never pass, so only leaving can send
