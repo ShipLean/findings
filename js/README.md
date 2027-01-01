@@ -2,11 +2,76 @@
 
 Counts which features of a web app are used, and sends the counts to [ShipLean](https://github.com/ShipLean/ShipLean) in the background.
 
-Not released yet: `findings.start` and `findings.track` do nothing.
+## Install
+
+```sh
+npm install @shiplean/findings
+```
+
+## Use
 
 ```ts
 import { findings } from '@shiplean/findings';
 
+// Once, when you know who is signed in.
 findings.start({ app: 'ExampleApp', person: user.id });
-findings.track('deck.exported', 12, { format: 'pdf' });
+
+// Wherever something is used.
+findings.track('deck.exported');
 ```
+
+`app` is your app's name, as set in the ShipLean project that collects it. `person` is your own id for the person; the collector keeps only a hash of it. `collector` is the address to send to, and is `https://shiplean.app/v1/findings` unless you give another.
+
+A use can carry a number and up to 10 tags, such as the variant of an A/B test:
+
+```ts
+findings.track('deck.exported', 12, { format: 'pdf', variant: 'B' });
+findings.track('theme.changed', undefined, { variant: 'A' });
+```
+
+| | Rule |
+|---|---|
+| Name | 1 to 100 of `A-Z a-z 0-9 . _ : / -`, starting with a letter or digit |
+| Number | A finite number |
+| Tags | Keys of 1 to 40 characters. Values: a string of at most 100 characters, a finite number or a boolean |
+| Whole event | At most 400 characters as JSON |
+
+An event that breaks a rule is dropped, and the console gets one warning for the page, for the first one.
+
+## Content security policy
+
+If your app sends one, allow the collector:
+
+```
+connect-src 'self' https://shiplean.app
+```
+
+## What is sent
+
+- The app's name, the library's version and the person's id.
+- For each use: its name, its number and tags if you gave them, and the time.
+- What the browser adds to any request: your app's address as `Origin`, which tells installations apart, the `User-Agent`, the language, and the IP address it comes from.
+
+No cookies, and nothing is collected by itself: no page views, clicks or errors. Don't put names, email addresses or text people wrote into names or tags.
+
+## Turning it off
+
+Don't call `findings.start`. Nothing is sent without it. Give your app's admin a setting that does this, and tell them that it is on. A page that is already open keeps sending until it is reloaded.
+
+The library sends from every host, `localhost` and automated tests included. Have your tests block requests to other hosts.
+
+## How it sends
+
+- Events wait in memory, at most 50; the next one is dropped. What you track before `start` is sent under the person `start` names.
+- One request goes 10 seconds after the first waiting event, and one when the page is hidden or left.
+- When `start` names another person, what waits is sent at once under the earlier one.
+- Anything but a `204` within 10 seconds drops that request's events. Nothing is sent again. The library then pauses for 1 minute, doubling each time up to 1 hour, until a request succeeds.
+- It never throws, and nothing waits for the collector.
+- On a server that renders the page there is no `window`, and it does nothing.
+
+## Known limits
+
+- The counts are not totals. Ad blockers, company networks and security policies can stop the requests.
+- What waits is lost if the browser crashes. On iPhone and iPad, closing a tab may not tell the page at all.
+- Firefox before 133 ignores `keepalive`, so it may lose what is sent as the page is left.
+- Nothing is stored on the device, so a page that is offline loses what it can't send.
