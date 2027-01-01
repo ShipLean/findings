@@ -339,7 +339,7 @@ test('a failure: a request that times out counts as one', async ({ page, app, co
   collector.hang();
   await stopClock(page);
   await open(page, app.url);
-  // The browser's timeout isn't on the test's clock, so the test says when it ends.
+  // The test says when the time is up, so that the request is sure to have arrived by then.
   await page.evaluate(() => {
     const controller = new AbortController();
     AbortSignal.timeout = () => controller.signal;
@@ -646,6 +646,8 @@ test('a change of person: what waited goes out under the first one', async ({ pa
 
   await start(page, collector.url, 'second');
   expect(await sentCount(page)).toBe(1);
+  // The limit on a request is on the test's clock too: 10 seconds on, one that isn't answered yet would count as failed.
+  await expect.poll(() => page.evaluate(() => window.settled)).toBe(1);
   await track(page, 'by.second');
   await page.clock.runFor(10_000);
 
