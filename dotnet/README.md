@@ -4,16 +4,36 @@ Counts which MCP tools of an ASP.NET Core app are called, and sends the counts t
 
 ## The one line
 
+```sh
+dotnet add package ShipLean.Findings.Mcp
+```
+
 ```csharp
+using ShipLean.Findings.Mcp;
+
 builder.Services.AddMcpServer()
     .WithFindings("ExampleApp")   // first, so it also counts refused calls
     .WithHttpTransport(options => options.Stateless = true)
     .WithToolsFromAssembly();
 ```
 
-The name is the app's own, at most 60 characters, and the same in every installation. Every tool is counted, new ones too.
+The name is the app's own, at most 60 characters, and the same in every installation. New tools are counted with no further change.
 
 Add `WithFindings` before the app's other call-tool filters. The first one added is the outermost, so a call that a later filter refuses is still counted, as an error.
+
+Calls that the SDK's own authorization filters refuse (`[Authorize]` with `AddAuthorizationFilters()`) aren't counted: the SDK runs those outside every call-tool filter.
+
+An app that sets `CallToolWithAlternateHandler` can't use `WithFindings`: the SDK refuses that handler and call-tool filters together.
+
+## Behind a proxy
+
+The host a call came to says which installation it is. Behind a proxy, take the forwarded host, or the internal one is sent:
+
+```csharp
+app.UseForwardedHeaders(new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedHost });
+```
+
+ASP.NET Core trusts only a proxy on the same machine. Name any other in `KnownProxies` or `KnownIPNetworks` of those options.
 
 ## Who called
 
@@ -23,7 +43,7 @@ The person is the signed-in user's id. Name the claim that holds it:
 .WithFindings("ExampleApp", personClaim: "user_id")
 ```
 
-Without a named claim, or when the user doesn't have it, `sub` is used, then the name identifier. Signed out, no person is sent.
+Without a named claim, or when the user doesn't have it, `sub` is used, then the name identifier. Signed out, no person is sent. An id over 200 characters, or one that holds U+0000, is left out.
 
 ## Tags and a number
 
@@ -37,6 +57,7 @@ FindingsContext.Number(slides.Count);
 - A call has 10 tags at most. A tag's name is cut to 40 characters and its value, kept as text, to 100.
 - A call has one number. The last one set is sent.
 - A null value and a number that isn't finite are left out.
+- U+0000 is taken out of names and values.
 - Outside a tool call, both do nothing.
 
 Tags are sent as they are. Never put in one a title, an email address, or anything else a person typed.
@@ -76,6 +97,13 @@ With them go the app's name and the package's version.
 
 **Never sent:** the tool's arguments, its result or the text of an error.
 
-A call isn't counted when no tool has the name the client asked for, or when the tool's name isn't 1 to 100 letters, digits and `._:/-` that start with a letter or digit. A tool served by the app's own call-tool handler is counted as `unknown`. A tool that asks the client for more input is counted once, when it answers.
+A call that names no tool the app has is counted as `unknown`, never with the name the client asked for. So is a tool served by the app's own call-tool handler. A tool that asks the client for more input is counted once, when it answers.
+
+Not counted:
+
+- a tool whose name isn't 1 to 100 letters, digits and `._:/-` that start with a letter or digit
+- a call refused by the SDK's own authorization filters
+- a call to a host the collector wouldn't take, such as one with port 0
+- any call on a server with sessions and `PerSessionExecutionContext = true`, where the call's HTTP request can't be read
 
 Counts are sent in batches, about 10 seconds after the first one waits. A batch that fails is dropped, so treat the numbers as close, not exact. Servers over stdio aren't counted: there is no host to say which installation it is.
