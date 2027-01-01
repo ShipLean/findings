@@ -1,9 +1,14 @@
 name: release
 
-# A tag v1.2.3 publishes version 1.2.3 of both packages: @shiplean/findings to npm, ShipLean.Findings.Mcp to nuget.org.
+# Every merge to main publishes both packages: @shiplean/findings to npm, ShipLean.Findings.Mcp to nuget.org. The last part
+# of the version is this workflow's run number; change the first two parts here when an app has to change its code to
+# upgrade.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+
+env:
+  VERSION: 0.1.${{ github.run_number }}
 
 permissions:
   contents: read
@@ -12,9 +17,6 @@ jobs:
   pack:
     runs-on: ubuntu-latest
     steps:
-      - name: Accept only v1.2.3
-        run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a release tag: $GITHUB_REF_NAME"; exit 1; }
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
@@ -23,8 +25,8 @@ jobs:
         with:
           node-version: '24'
       - run: bash tests/run.sh
-      - run: bash tests/pack.sh "${GITHUB_REF_NAME#v}"
-      - run: bash tests/install.sh artifacts "${GITHUB_REF_NAME#v}"
+      - run: bash tests/pack.sh "$VERSION"
+      - run: bash tests/install.sh artifacts "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: packages
@@ -51,7 +53,7 @@ jobs:
           name: packages
           path: artifacts
       - name: Publish to npm
-        run: npm publish "./artifacts/shiplean-findings-${GITHUB_REF_NAME#v}.tgz" --access public
+        run: npm publish "./artifacts/shiplean-findings-$VERSION.tgz" --access public
 
   publish-nuget:
     needs: pack

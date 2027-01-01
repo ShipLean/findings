@@ -1,6 +1,6 @@
 # findings
 
-The two libraries that count which features of an app are used, and send the counts to [ShipLean](https://github.com/ShipLean/ShipLean). Nothing is released yet.
+The two libraries that count which features of an app are used, and send the counts to [ShipLean](https://github.com/ShipLean/ShipLean).
 
 | Folder | Package | What it counts |
 |---|---|---|

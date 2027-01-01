@@ -51,11 +51,11 @@ The browser tests run against `dist/`, so build (`npm run typecheck` or `npm run
 
 ## Releases
 
-Pushing a tag `v1.2.3` runs `.github/workflows/release.yml`, which tests, packs and publishes both packages as 1.2.3 with trusted publishing. The Actions variable `NUGET_USER` names the nuget.org account.
+Every merge to `main` runs `.github/workflows/release.yml`, which tests, packs and publishes both packages with trusted publishing. There are no tags: the version is `0.1.<run number>`, and its first two parts are in that file. The Actions variable `NUGET_USER` names the nuget.org account.
 
-Before the first release:
+Before the first merge:
 
-- npm lets a package trust a workflow only after the package exists, so its first version is published by hand. `npm trust` needs npm 11.15 or later. Publish `0.0.0`, not the version to be tagged: then `npm trust github @shiplean/findings --repo ShipLean/findings --file release.yml --allow-publish`, and push the tag within 2 days.
+- npm lets a package trust a workflow only after the package exists, so its first version is published by hand. `npm trust` needs npm 11.15 or later. Publish `0.0.0`, then `npm trust github @shiplean/findings --repo ShipLean/findings --file release.yml --allow-publish`, and merge within 2 days.
 - nuget.org needs a trusted publishing policy for the repository `ShipLean/findings` and the workflow `release.yml`.
 
 If one publish job fails, use "Re-run failed jobs". "Re-run all jobs" fails on the npm version that already exists.
