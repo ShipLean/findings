@@ -112,7 +112,20 @@ public class FindingsCallFilterTests
     [Test]
     public async Task Filter_WhenTheToolIsUnknown_ShouldQueueUnknown()
     {
-        // No tool matches a call that a handler of the app's own serves.
+        await using var app = await CallsApp.StartAsync(new CallsOptions([CallsApp.Tool("create_note", () => "made")]));
+        var client = await app.ConnectAsync();
+
+        await Should.ThrowAsync<McpException>(async () =>
+            await client.CallToolAsync("whatever-was-typed", cancellationToken: app.Patience));
+
+        var finding = app.Taken().ShouldHaveSingleItem();
+        finding.Name.ShouldBe("unknown");
+        finding.Outcome.ShouldBe("error");
+    }
+
+    [Test]
+    public async Task Filter_WhenAHandlerOfTheAppsOwnServesTheCall_ShouldQueueUnknown()
+    {
         await using var app = await CallsApp.StartAsync(new CallsOptions([])
         {
             Server = server => server.WithCallToolHandler((_, _) => ValueTask.FromResult(new CallToolResult())),
@@ -121,20 +134,85 @@ public class FindingsCallFilterTests
 
         await client.CallToolAsync("whatever-was-typed", cancellationToken: app.Patience);
 
-        app.Taken().ShouldHaveSingleItem().Name.ShouldBe("unknown");
+        var finding = app.Taken().ShouldHaveSingleItem();
+        finding.Name.ShouldBe("unknown");
+        finding.Outcome.ShouldBe("ok");
     }
 
     [Test]
-    public async Task Filter_WhenTheToolDoesNotExist_ShouldCountNothing()
+    public async Task Filter_WhenFindingsIsAddedTwice_ShouldCountEachCallOnce()
     {
-        await using var app = await CallsApp.StartAsync(new CallsOptions([CallsApp.Tool("create_note", () => "made")]));
+        await using var app = await CallsApp.StartAsync(new CallsOptions([
+            CallsApp.Tool("create_note", () =>
+            {
+                FindingsContext.Tag("template", "q3");
+                return "made";
+            })])
+        {
+            Server = server => server.WithFindings("ExampleApp"),
+        });
         var client = await app.ConnectAsync();
 
-        await Should.ThrowAsync<McpException>(async () =>
-            await client.CallToolAsync("whatever-was-typed", cancellationToken: app.Patience));
         await client.CallToolAsync("create_note", cancellationToken: app.Patience);
 
-        app.Taken().Select(finding => finding.Name).ShouldBe(["create_note"]);
+        app.Taken().ShouldHaveSingleItem().Tags.ShouldNotBeNull().ShouldContainKey("template");
+    }
+
+    [Test]
+    public async Task Filter_WhenTheCallOutlivesItsRequest_ShouldStillCountIt()
+    {
+        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? running = null;
+        await using var app = await CallsApp.StartAsync(new CallsOptions([
+            CallsApp.Tool("create_note", async () =>
+            {
+                await answered.Task;
+                return "made";
+            })])
+        {
+            // A filter outside the counting one answers at once and leaves the call running.
+            Before = server => server.WithRequestFilters(filters => filters.AddCallToolFilter(next => (context, _) =>
+            {
+                running = next(context, CancellationToken.None).AsTask();
+                return ValueTask.FromResult(new CallToolResult());
+            })),
+            Pipeline = web => web.Use((context, next) =>
+            {
+                context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "person-1")], "test"));
+                return next(context);
+            }),
+        });
+        var client = await app.ConnectAsync(new Dictionary<string, string> { ["originator"] = "example_cli" });
+
+        await client.CallToolAsync("create_note", cancellationToken: app.Patience);
+        app.Taken().ShouldBeEmpty();
+        answered.SetResult();
+        await running!;
+
+        var finding = app.Taken().ShouldHaveSingleItem();
+        finding.Installation.ShouldStartWith("127.0.0.1:");
+        finding.Person.ShouldBe("person-1");
+        finding.Agent.Originator.ShouldBe("example_cli");
+        finding.Agent.ClientInfo.ShouldBe("example-agent 2.1.0");
+    }
+
+    [Test]
+    public async Task Filter_WhenTheClientsNameHoldsANul_ShouldTakeItOut()
+    {
+        await using var app = await CallsApp.StartAsync(new CallsOptions([CallsApp.Tool("create_note", () => "made")]));
+        var client = await app.ConnectAsync(clientName: "a\0b");
+
+        await client.CallToolAsync("create_note", cancellationToken: app.Patience);
+
+        app.Taken().ShouldHaveSingleItem().Agent.ClientInfo.ShouldBe("ab 2.1.0");
+    }
+
+    [Test]
+    public async Task Filter_WhenThePersonsIdHoldsANul_ShouldLeaveThemOut()
+    {
+        var finding = await CountForAsync(null, new Claim("sub", "a\0b"));
+
+        finding.Person.ShouldBeNull();
     }
 
     [Test]
@@ -195,6 +273,9 @@ public class FindingsCallFilterTests
     [TestCase("[2001:DB8::1]", "[2001:db8::1]")]
     [TestCase("notes.example.com:70000", null)]
     [TestCase("not a host", null)]
+    [TestCase("notes.example.com:0", null)]
+    [TestCase("[fe80::1%eth0]", null)]
+    [TestCase("[fe80::1%251]:8443", null)]
     [TestCase("", null)]
     public void Installation_WhenReadFromTheHost_ShouldBeInTheCollectorsForm(string host, string? installation)
     {

@@ -21,7 +21,7 @@ internal static partial class FindingsCallFilter
         McpRequestHandler<CallToolRequestParams, CallToolResult> next) => async (context, cancellationToken) =>
     {
         var bag = FindingsBag.Begin();
-        var started = Timestamp(context);
+        var call = Read(context);
         var outcome = "error";
         var unfinished = false;
         try
@@ -38,9 +38,9 @@ internal static partial class FindingsCallFilter
         }
         finally
         {
-            if (!unfinished)
+            if (!unfinished && call is not null)
             {
-                Queue(context, bag, outcome, started);
+                Queue(call, context.MatchedPrimitive?.Id, bag, outcome);
             }
         }
     };
@@ -57,7 +57,8 @@ internal static partial class FindingsCallFilter
         }
 
         var name = host.Host.ToLowerInvariant();
-        if (Uri.CheckHostName(name) == UriHostNameType.Unknown || host.Port is < 0 or > ushort.MaxValue)
+        // The collector refuses an IPv6 address with a scope, and port 0.
+        if (name.Contains('%', StringComparison.Ordinal) || Uri.CheckHostName(name) == UriHostNameType.Unknown || host.Port is <= 0 or > ushort.MaxValue)
         {
             return null;
         }
@@ -66,72 +67,77 @@ internal static partial class FindingsCallFilter
         return installation.Length <= MAX_INSTALLATION ? installation : null;
     }
 
-    private static long? Timestamp(RequestContext<CallToolRequestParams> context)
-    {
-        try
-        {
-            return context.Services?.GetService<FindingsClock>()?.Time.GetTimestamp();
-        }
-        catch (Exception)
-        {
-            // Without a start there is no count. The call carries on.
-            return null;
-        }
-    }
-
-    private static void Queue(RequestContext<CallToolRequestParams> context, FindingsBag bag, string outcome, long? started)
+    /// <summary>Null when the call can't be counted: it came over no HTTP request, or to no host the collector takes.</summary>
+    private static FindingsCall? Read(RequestContext<CallToolRequestParams> context)
     {
         try
         {
             var services = context.Services!;
-            var name = Name(context.MatchedPrimitive?.Id, outcome);
             var request = services.GetService<IHttpContextAccessor>()?.HttpContext?.Request;
-            if (name is null || started is null || request is null || Installation(request.Host) is not { } installation)
+            if (request is null || Installation(request.Host) is not { } installation)
             {
-                return;
+                return null;
             }
 
             var time = services.GetRequiredService<FindingsClock>().Time;
-            var (tags, number) = bag.Copy();
-            services.GetRequiredService<FindingsQueue>().Add(new Finding(
-                name,
-                number,
-                tags,
-                time.GetUtcNow(),
+            return new FindingsCall(
+                services.GetRequiredService<FindingsQueue>(),
+                time,
+                time.GetTimestamp(),
                 installation,
                 Person(context.User, services.GetRequiredService<FindingsSetup>().PersonClaim),
-                outcome,
-                (int)Math.Clamp(time.GetElapsedTime(started.Value).TotalMilliseconds, 0, int.MaxValue),
-                Agent(context.Server.ClientInfo, request.Headers)));
+                Agent(context.Server.ClientInfo, request.Headers));
         }
         catch (Exception)
         {
             // Counting must never change a tool call. This one goes uncounted.
+            return null;
         }
     }
 
     /// <summary>
-    /// The matched tool's name, never what the client typed. Without a matched tool, a call that worked was served by a
-    /// handler of the app's own and is <c>unknown</c>; one that failed named no tool there is. Null: not counted.
+    /// The matched tool's name, or <c>unknown</c> when the call matched none: never what the client typed. A matched
+    /// name the collector would refuse isn't counted.
     /// </summary>
-    private static string? Name(string? tool, string outcome)
+    private static void Queue(FindingsCall call, string? tool, FindingsBag bag, string outcome)
     {
-        if (tool is null)
+        try
         {
-            return outcome == "ok" ? "unknown" : null;
-        }
+            var name = tool ?? "unknown";
+            if (!EventName().IsMatch(name))
+            {
+                return;
+            }
 
-        return EventName().IsMatch(tool) ? tool : null;
+            var (tags, number) = bag.Copy();
+            call.Queue.Add(new Finding(
+                name,
+                number,
+                tags,
+                call.Time.GetUtcNow(),
+                call.Installation,
+                call.Person,
+                outcome,
+                (int)Math.Clamp(call.Time.GetElapsedTime(call.Started).TotalMilliseconds, 0, int.MaxValue),
+                call.Agent));
+        }
+        catch (Exception)
+        {
+            // As above.
+        }
     }
 
-    /// <summary>The signed-in person's id. Null when signed out, and for one too long to send: cut, it could be another's.</summary>
+    /// <summary>
+    /// The signed-in person's id. Null when signed out, and for one that can't be sent as it is, being too long or
+    /// holding U+0000: changed, it could be another's.
+    /// </summary>
     private static string? Person(ClaimsPrincipal? user, string? named)
     {
         var claims = user?.Identities.Where(identity => identity.IsAuthenticated).SelectMany(identity => identity.Claims).ToList() ?? [];
         var person = new[] { named, "sub", ClaimTypes.NameIdentifier }
             .Select(type => claims.Find(claim => claim.Type == type)?.Value)
             .FirstOrDefault(value => !string.IsNullOrEmpty(value));
-        return person is { Length: <= MAX_PERSON } ? person : null;
+        return person is { Length: <= MAX_PERSON } && !person.Contains('\0', StringComparison.Ordinal) ? person : null;
     }
 
     private static FindingAgent Agent(Implementation? client, IHeaderDictionary headers) => new(
@@ -139,8 +145,11 @@ internal static partial class FindingsCallFilter
         AgentText(headers["originator"].ToString()),
         AgentText(headers.UserAgent.ToString()));
 
-    private static string? AgentText(string text) =>
-        string.IsNullOrWhiteSpace(text) ? null : FindingsText.Cut(text, MAX_AGENT_TEXT);
+    private static string? AgentText(string text)
+    {
+        var clean = FindingsText.Clean(text);
+        return string.IsNullOrWhiteSpace(clean) ? null : FindingsText.Cut(clean, MAX_AGENT_TEXT);
+    }
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}\z", RegexOptions.None, matchTimeoutMilliseconds: 100)]
     private static partial Regex EventName();

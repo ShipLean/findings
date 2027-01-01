@@ -45,6 +45,7 @@ internal sealed class CallsApp : IAsyncDisposable
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Configuration[FindingsSettings.COLLECTOR_KEY] = collector.Url.ToString();
         var server = builder.Services.AddMcpServer();
+        options.Before?.Invoke(server);
         if (options.Findings)
         {
             server.WithFindings("ExampleApp", options.PersonClaim);
@@ -62,7 +63,7 @@ internal sealed class CallsApp : IAsyncDisposable
         return calls;
     }
 
-    public async Task<McpClient> ConnectAsync(IDictionary<string, string>? headers = null, string? protocolVersion = null)
+    public async Task<McpClient> ConnectAsync(IDictionary<string, string>? headers = null, string? protocolVersion = null, string clientName = "example-agent")
     {
         var transport = new HttpClientTransport(new HttpClientTransportOptions
         {
@@ -74,7 +75,7 @@ internal sealed class CallsApp : IAsyncDisposable
             transport,
             new McpClientOptions
             {
-                ClientInfo = new() { Name = "example-agent", Version = "2.1.0" },
+                ClientInfo = new() { Name = clientName, Version = "2.1.0" },
                 ProtocolVersion = protocolVersion,
             },
             cancellationToken: Patience);

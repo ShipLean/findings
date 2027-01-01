@@ -11,6 +11,9 @@ internal sealed record CallsOptions(IReadOnlyList<McpServerTool> Tools)
 
     public string? PersonClaim { get; init; }
 
+    /// <summary>Added before Findings, so its filters are outside the counting one.</summary>
+    public Action<IMcpServerBuilder>? Before { get; init; }
+
     public Action<IMcpServerBuilder>? Server { get; init; }
 
     public Action<WebApplicationBuilder>? Builder { get; init; }

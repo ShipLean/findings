@@ -119,6 +119,67 @@ public class FindingsContextTests
     }
 
     [Test]
+    public async Task Context_WhenATagHoldsANul_ShouldTakeItOut()
+    {
+        await using var app = await CallsApp.StartAsync(new CallsOptions([
+            CallsApp.Tool("create_note", () =>
+            {
+                FindingsContext.Tag("tem\0plate", "q\03");
+                FindingsContext.Tag("\0", "no name");
+                return "made";
+            })]));
+        var client = await app.ConnectAsync();
+
+        await client.CallToolAsync("create_note", cancellationToken: app.Patience);
+
+        app.Taken().ShouldHaveSingleItem().Tags.ShouldBe(new Dictionary<string, string> { ["template"] = "q3" });
+    }
+
+    [Test]
+    public void Bag_WhenTwoThreadsTagAtOnce_ShouldKeepEveryTag()
+    {
+        const int rounds = 20_000;
+        var bag = new FindingsBag();
+        var wrong = 0;
+        using var together = new Barrier(2, _ =>
+        {
+            // Both are waiting here: ten tags were added to the bag, and the next round gets an empty one.
+            if (bag.Copy().Tags is { Count: not 10 })
+            {
+                wrong++;
+            }
+
+            bag = new FindingsBag();
+        });
+        void Add(string[] names)
+        {
+            for (var round = 0; round < rounds; round++)
+            {
+                together.SignalAndWait();
+                try
+                {
+                    foreach (var name in names)
+                    {
+                        bag.Tag(name, name);
+                    }
+                }
+                catch (Exception)
+                {
+                    // A dictionary that two threads write at once can throw.
+                    Interlocked.Increment(ref wrong);
+                }
+            }
+        }
+
+        var other = new Thread(() => Add(["f", "g", "h", "i", "j"]));
+        other.Start();
+        Add(["a", "b", "c", "d", "e"]);
+        other.Join();
+
+        wrong.ShouldBe(0);
+    }
+
+    [Test]
     public void Context_WhenUsedOutsideACall_ShouldDoNothing()
     {
         Should.NotThrow(() =>

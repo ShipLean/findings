@@ -29,7 +29,8 @@ internal sealed class FindingsBag
 
     public void Tag(string name, object value)
     {
-        if (string.IsNullOrEmpty(name))
+        var key = FindingsText.Clean(name ?? string.Empty);
+        if (key.Length == 0)
         {
             return;
         }
@@ -50,12 +51,12 @@ internal sealed class FindingsBag
             return;
         }
 
-        var key = FindingsText.Cut(name, MAX_NAME);
+        key = FindingsText.Cut(key, MAX_NAME);
         lock (_gate)
         {
             if (_tags.Count < MAX_TAGS || _tags.ContainsKey(key))
             {
-                _tags[key] = FindingsText.Cut(text, MAX_VALUE);
+                _tags[key] = FindingsText.Cut(FindingsText.Clean(text), MAX_VALUE);
             }
         }
     }
