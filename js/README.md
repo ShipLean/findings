@@ -61,7 +61,13 @@ No cookies, and nothing is collected by itself: no page views, clicks or errors.
 
 Don't call `findings.start`. Nothing is sent without it. Give your app's admin a setting that does this, and tell them that it is on. A page that is already open keeps sending until it is reloaded.
 
-The library sends from every host, `localhost` and automated tests included. Have your tests block requests to other hosts.
+The library sends from every host, `localhost` and automated tests included. Keep your tests off other hosts with a proxy that isn't there, in `playwright.config.ts`:
+
+```ts
+use: { proxy: { server: 'http://127.0.0.1:9', bypass: 'localhost,127.0.0.1' } },
+```
+
+`page.route` and `context.route` aren't enough: they miss the request that goes out as a page is left.
 
 ## How it sends
 

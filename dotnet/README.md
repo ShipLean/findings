@@ -71,7 +71,7 @@ Both are read before each event, from the app's configuration.
 | `Findings:Enabled` | `true` | `false` turns Findings off and empties what is waiting |
 | `Findings:Collector` | `https://shiplean.app/v1/findings` | Where the counts go |
 
-It sends from every environment, so block access to other hosts in an app's automated tests.
+It sends from every environment, so in an app's automated tests set `Findings:Collector` to `http://127.0.0.1:9/v1/findings`, where nothing listens.
 
 To turn it off from code, set the value and reload the configuration:
 
