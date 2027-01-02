@@ -1,6 +1,6 @@
 # @shiplean/findings
 
-Counts which features of a web app are used, and sends the counts to [ShipLean](https://github.com/ShipLean/ShipLean) in the background.
+Counts which features of a web app are used, how many visits it gets and how many people are active a day. It sends the counts to [ShipLean](https://github.com/ShipLean/ShipLean) in the background.
 
 ## Install
 
@@ -10,17 +10,53 @@ npm install @shiplean/findings
 
 ## Use
 
+Start when your JavaScript loads. Ask your own server first, and start only if counting is on. The address `/counting` is an example: your server answers with the app's name, or with `null` when counting is off. Your app must not wait for the answer, or break without it.
+
 ```ts
 import { findings } from '@shiplean/findings';
 
-// Once, when you know who is signed in.
-findings.start({ app: 'ExampleApp', person: user.id });
+async function startCounting() {
+  try {
+    const answer = await fetch('/counting');
+    if (!answer.ok) return;
+    const counting: { app: string; collector?: string } | null = await answer.json();
+    if (counting) findings.start(counting);
+  } catch {
+    // No answer: nothing is counted, and the app goes on.
+  }
+}
 
-// Wherever something is used.
+const started = startCounting(); // not awaited
+
+// Call this after sign-in, and again on each load while someone is signed in.
+export function signedIn(userId: string) {
+  void started.then(() => findings.identify(userId));
+}
+```
+
+`identify` says who is signed in. It does nothing before `start`, so it waits here for `startCounting` to finish. Uses tracked before `start` are lost.
+
+Then count what is used:
+
+```ts
 findings.track('deck.exported');
 ```
 
-`app` is your app's name, as set in the ShipLean project that collects it: 1 to 60 characters, not counting spaces at either end, with no U+0000 and no half of a surrogate pair. `person` is your own id for the person; the collector keeps only a hash of it. `collector` is the address to send to, and is `https://shiplean.app/v1/findings` unless you give another.
+`stop` ends the counting: what waits is dropped and the cookie is removed. Nothing is counted until the next `start`.
+
+```ts
+findings.stop();
+```
+
+`app` is your app's name, as set in the ShipLean project that collects it: 1 to 60 characters, not counting spaces at either end, with no U+0000 and no half of a surrogate pair. `person` is your own id for the person; the collector keeps only a hash of it. `collector` is the address to send to, and is `https://shiplean.app/v1/findings` unless you give another. `start` also takes `person`, which does the same as `identify` without tags.
+
+`start` and `identify` send by themselves. Without `identify`, visits and uses are counted, but nobody counts as an active user.
+
+Tags on `identify` say how the server is set up, so that you can compare setups. Give them in the same place, after `start`:
+
+```ts
+findings.identify(userId, { backups: 's3' });
+```
 
 A use can carry a number and up to 10 tags, such as the variant of an A/B test:
 
@@ -37,9 +73,9 @@ findings.track('theme.changed', undefined, { variant: 'A' });
 | Whole event | At most 400 characters as JSON |
 | Any name or text | No U+0000, and no half of a surrogate pair, such as an emoji cut in two by `slice()` |
 
-An event that breaks a rule is dropped. A `person` over 200 characters, or with such text, is left out: the uses are still counted, without a person. Without a usable `app`, or without a `person`, `start` does not start. The console gets one warning for the page, for the first of these.
+An event that breaks a rule is dropped. Tags on `identify` follow the same rules; bad tags are left out, and the person is still counted. An empty or missing person is ignored. A person over 200 characters, or with such text, is left out: the uses are still counted, without a person, and that person is not an active user. Without a usable `app`, `start` does not start. The console gets one warning for the page, for the first of these.
 
-After someone signs out without a reload, uses still go out under the person before, until `start` names another. Reload the page on sign-out.
+After someone signs out, load the page again. Without a load, call `stop`, then `start`. Otherwise uses still go out under the person before, until `identify` names another.
 
 ## Content security policy
 
@@ -49,17 +85,33 @@ If your app sends one, allow the collector:
 connect-src 'self' https://shiplean.app
 ```
 
+## Visits and active users
+
+A visit is a session. It ends after 30 minutes without use. These renew it: `start`, `track`, a press, a key, or the tab becoming visible. Nothing about the press or the key is read or sent.
+
+The library keeps the session in a cookie:
+
+| | |
+|---|---|
+| Name | `findings_session` |
+| Holds | A random id of 32 hex digits, and nothing else |
+| Lasts | Until 30 minutes after the last use. It is written at most once a minute, so a session ends 29 to 30 minutes after the last use |
+| Where | Only your own site: no `Domain`, `Path=/`, `SameSite=Lax`, and `Secure` on https |
+
+In some countries a cookie for statistics needs the visitor's consent. Your app has to see to that: call `start` only when it may.
+
 ## What is sent
 
-- The app's name, the library's version and the person's id.
+- The app's name, the library's version, the session's id and, after `identify`, the person's id.
 - For each use: its name, its number and tags if you gave them, and the time.
+- Two signals the library adds by itself: `session.active` on each load and for each new session, and `user.active`, with the tags you gave `identify`, when someone is signed in.
 - What the browser adds to any request (never the page's address as `Referer`): your app's address as `Origin`, which tells installations apart, the `User-Agent`, the language, and the IP address it comes from.
 
-No cookies, and nothing is collected by itself: no page views, clicks or errors. Don't put names, email addresses or text people wrote into names or tags.
+A request doesn't say which page was open. Nothing about a click, a key or an error is read or sent. The session's id is kept in the cookie `findings_session`: a random id, in a cookie only for your own site, that lasts until 30 minutes after the last use. The id goes in the request to the collector; the cookie itself does not. Don't put names, email addresses or text people wrote into names or tags.
 
 ## Turning it off
 
-Don't call `findings.start`. Nothing is sent without it. Give your app's admin a setting that does this, and tell them that it is on. A page that is already open keeps sending until it is reloaded.
+Don't call `findings.start`. Without it nothing is sent and the cookie `findings_session`, with its random id, is not set. The cookie is only for your own site and lasts 30 minutes after the last use. Give your app's admin a setting that turns counting off, and tell them that it is on. `findings.stop()` stops a page that is open and removes the cookie. Another open tab keeps sending until it is loaded again.
 
 The library sends from every host, `localhost` and automated tests included. Keep your tests off other hosts with a proxy that isn't there, in `playwright.config.ts`:
 
@@ -71,10 +123,10 @@ use: { launchOptions: { proxy: { server: 'http://127.0.0.1:9', bypass: 'localhos
 
 ## How it sends
 
-- Events wait in memory, at most 50; the next one is dropped. What you track before `start` is sent under the person `start` names.
-- One request goes 10 seconds after the first waiting event, and one when the page is hidden or left.
-- When `start` names another person, what waits is sent at once under the earlier one. During a pause it is dropped instead.
-- Anything but a `204` within 10 seconds drops that request's events. Nothing is sent again. The library then pauses for 1 minute, doubling each time up to 1 hour, until a request succeeds. Requests that fail during a pause don't lengthen it.
+- Events wait in memory, at most 50; the next one is dropped. The two signals come on top. What waits before the first `identify` is sent under that person.
+- One request goes 10 seconds after the first waiting event or signal, and one when the page is hidden or left.
+- When the person or the session changes, what waits is sent at once under the earlier one. During a pause it is dropped instead.
+- Anything but a `204` within 10 seconds drops that request's events. They are not sent again. The library then pauses for 1 minute, doubling each time up to 1 hour, until a request succeeds. Requests that fail during a pause don't lengthen it. The two signals are the exception: they go with each request until one is answered `204`.
 - It never throws, and nothing waits for the collector.
 - On a server that renders the page there is no `window`, and it does nothing.
 
@@ -84,4 +136,7 @@ use: { launchOptions: { proxy: { server: 'http://127.0.0.1:9', bypass: 'localhos
 - What waits is lost if the browser crashes. On iPhone and iPad, closing a tab may not tell the page at all.
 - A browser shares 64 KB between all of a page's requests that may outlive it, so a second large batch sent while one is under way can be lost.
 - Firefox before 133 ignores `keepalive`, so it may lose what is sent as the page is left.
-- Nothing is stored on the device, so a page that is offline loses what it can't send.
+- Only the session's id is stored on the device, so a page that is offline loses what it can't send.
+- Cookies ignore the port, so two apps on one host share a session id.
+- Two tabs opened in the same moment can count one visit too many.
+- Where the cookie can't be set, each page keeps its own session.
