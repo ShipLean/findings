@@ -347,6 +347,7 @@ test('identify: another person gets both signals, and what waited stays with the
   await track(page, 'by.first');
 
   await identify(page, 'second', { admin: 'no' });
+  await run(page, 0); // what waited goes at once: its answer comes before the clock moves on
   await run(page);
 
   expect((await batches(page)).slice(1).map((batch) => [batch.person, batch.events.map((event) => event.name)])).toEqual(
