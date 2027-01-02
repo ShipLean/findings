@@ -1,6 +1,6 @@
 # @shiplean/findings
 
-Counts which features of a web app are used, how many visits it gets and how many people are active a day. It sends the counts to [ShipLean](https://github.com/ShipLean/ShipLean) in the background.
+Counts which features of a web app are used, how many sessions it gets and how many people are active a day. It sends the counts to [ShipLean](https://github.com/ShipLean/ShipLean) in the background.
 
 ## Install
 
@@ -50,7 +50,7 @@ findings.stop();
 
 `app` is your app's name, as set in the ShipLean project that collects it: 1 to 60 characters, not counting spaces at either end, with no U+0000 and no half of a surrogate pair. `person` is your own id for the person; the collector keeps only a hash of it. `collector` is the address to send to, and is `https://shiplean.app/v1/findings` unless you give another. `start` also takes `person`, which does the same as `identify` without tags.
 
-`start` and `identify` send by themselves. Without `identify`, visits and uses are counted, but nobody counts as an active user.
+`start` and `identify` send by themselves. Without `identify`, sessions and uses are counted, but nobody counts as an active user.
 
 Tags on `identify` say how the server is set up, so that you can compare setups. Give them in the same place, after `start`:
 
@@ -100,9 +100,9 @@ If your app sends one, allow the collector:
 connect-src 'self' https://shiplean.app
 ```
 
-## Visits and active users
+## Sessions and active users
 
-A visit is a session. It ends after 30 minutes without use. These renew it: `start`, `track`, a press, a key, or the tab becoming visible. Nothing about the press or the key is read or sent.
+A session is one visit to your app. It ends after 30 minutes without use. These renew it: `start`, `track`, a press, a key, or the tab becoming visible. Nothing about the press or the key is read or sent.
 
 The library keeps the session in a cookie:
 
@@ -139,7 +139,7 @@ use: { launchOptions: { proxy: { server: 'http://127.0.0.1:9', bypass: 'localhos
 ## How it sends
 
 - Events wait in memory, at most 50; the next one is dropped. The two signals come on top. What waits before the first `identify` is sent under that person.
-- One request goes 10 seconds after the first waiting event or signal, and one when the page is hidden or left. A page that closes may send the two signals twice, which changes no number.
+- One request goes 10 seconds after the first waiting event or signal, and one when the page is hidden or left. A page that closes may send the two signals twice, which changes no count of sessions or people.
 - Call `start` once for each page load, not on every render: each call sends `session.active` again.
 - When the person or the session changes, what waits is sent at once under the earlier one. During a pause it is dropped instead.
 - Anything but a `204` within 10 seconds drops that request's events. They are not sent again. The library then pauses for 1 minute, doubling each time up to 1 hour, until a request succeeds. Requests that fail during a pause don't lengthen it. The two signals are the exception: they go with each request until one is answered `204`.
@@ -154,5 +154,5 @@ use: { launchOptions: { proxy: { server: 'http://127.0.0.1:9', bypass: 'localhos
 - Firefox before 133 ignores `keepalive`, so it may lose what is sent as the page is left.
 - Only the session's id is stored on the device, so a page that is offline loses what it can't send.
 - Cookies ignore the port, so two apps on one host share a session id.
-- Two tabs opened in the same moment can count one visit too many.
+- Two tabs opened in the same moment can count one session too many.
 - Where the cookie can't be set, each page keeps its own session.

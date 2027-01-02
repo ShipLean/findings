@@ -237,7 +237,7 @@ test('track before start is dropped', async ({ page, app, collector }) => {
   expect(names((await batches(page))[0])).toEqual(['deck.exported']);
 });
 
-test('start: without a person only the visit is sent, and an unusable person is ignored with one warning', async ({
+test('start: without a person only the session is sent, and an unusable person is ignored with one warning', async ({
   page,
   app,
   collector,

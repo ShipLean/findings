@@ -536,7 +536,7 @@ test('stop: nothing is sent when the page closes', async ({ page, context, app, 
   await page.evaluate(() => window.findings.stop());
 
   await page.close();
-  // A request made after the close arrives, so one made by the close would have.
+  // A request made after the close arrives, so one made by the close would have. In Firefox, Playwright loses about 3 in 100.
   const tab = await context.newPage();
   await open(tab, app.url);
   await start(tab, collector.url);
