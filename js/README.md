@@ -55,7 +55,7 @@ findings.stop();
 Tags on `identify` say how the server is set up, so that you can compare setups. Give them in the same place, after `start`:
 
 ```ts
-findings.identify(user.id, { backups: 's3' });
+findings.identify(userId, { backups: 's3' });
 ```
 
 A use can carry a number and up to 10 tags, such as the variant of an A/B test:
@@ -107,7 +107,7 @@ In some countries a cookie for statistics needs the visitor's consent. Your app 
 - Two signals the library adds by itself: `session.active` on each load and for each new session, and `user.active`, with the tags you gave `identify`, when someone is signed in.
 - What the browser adds to any request (never the page's address as `Referer`): your app's address as `Origin`, which tells installations apart, the `User-Agent`, the language, and the IP address it comes from.
 
-It doesn't say which page was open. Nothing about a click, a key or an error is read or sent. The session's id is kept in the cookie `findings_session`: a random id, in a cookie only for your own site, that lasts until 30 minutes after the last use. The id goes in the request to the collector; the cookie itself does not. Don't put names, email addresses or text people wrote into names or tags.
+A request doesn't say which page was open. Nothing about a click, a key or an error is read or sent. The session's id is kept in the cookie `findings_session`: a random id, in a cookie only for your own site, that lasts until 30 minutes after the last use. The id goes in the request to the collector; the cookie itself does not. Don't put names, email addresses or text people wrote into names or tags.
 
 ## Turning it off
 
