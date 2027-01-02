@@ -6,6 +6,8 @@ export interface Batch {
   library: string;
   /** On the batch from a web page, on each event from an MCP server. */
   person?: string;
+  /** The session, on the batch from a web page: 16 to 64 of `A-Z a-z 0-9 _ -`. */
+  session?: string;
   /** Unix milliseconds on the sender's clock, as `at` is. */
   sent: number;
   events: BatchEvent[];

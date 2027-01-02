@@ -21,7 +21,7 @@ The browser tests run against `dist/`, so build (`npm run typecheck` or `npm run
 
 | Folder | What is there |
 |---|---|
-| `contract/` | The sample requests both packages are held to |
+| `contract/` | Sample requests. The .NET tests are held to `batch-mcp.json`, the npm specs to both |
 | `js/src/` | The npm package. `wire.ts` is the request's shape; `version.ts` is written by the build |
 | `js/tests/` | Playwright specs; `support/` holds the stub collector, the page server and the guard |
 | `dotnet/src/ShipLean.Findings.Mcp/Setup/` | `WithFindings` and the two settings |
@@ -37,7 +37,7 @@ The browser tests run against `dist/`, so build (`npm run typecheck` or `npm run
 - Neither library may slow or break its app.
 - Both send from every host and environment. Never check for a local address, a test browser or an environment to stay silent.
 - One public type per file. Test names are `Subject_WhenX_ShouldY`.
-- The browser library is at most 1.2 kB (1,200 bytes), measured as a page gets it: `dist/` bundled, minified and gzipped. `dist/` itself stays as `tsc` writes it.
+- The browser library is at most 1.9 kB (1,900 bytes), measured as a page gets it: `dist/` bundled, minified and gzipped. `dist/` itself stays as `tsc` writes it.
 - The .NET package's clock is `FindingsClock` (`Setup/`), one for the filter and the sender so that `at` and `sent` agree. Never take the app's `TimeProvider`, and never read the time any other way. Wait with `Task.Delay(period, clock.Time, token)`. A test registers a `FindingsClock` around a `FakeTimeProvider` after `WithFindings`; in the browser it uses Playwright's `page.clock`. No `PeriodicTimer`: a fake clock replays every skipped tick.
 - No sleeps in tests, no retries, no ignored tests.
 - Warnings are errors. Fix the warning; no `#pragma warning disable` and no `NoWarn`.

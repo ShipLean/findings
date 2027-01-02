@@ -9,6 +9,8 @@ The two libraries that count which features of an app are used, and send the cou
 
 Both send the same request, shown in [`contract/`](contract/), and have one version number.
 
+The web library also counts sessions and active users: start it when your own server says counting is on, say who is signed in with `identify`, and turn it off by not starting it or with `stop`. It keeps a random id in the cookie `findings_session`, only for your own site, until 30 minutes after the last use; where a cookie for statistics needs consent, your app has to see to it.
+
 To work on them, read [AGENTS.md](AGENTS.md).
 
 ## Checking both against a running ShipLean

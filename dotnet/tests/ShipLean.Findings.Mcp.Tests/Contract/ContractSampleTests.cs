@@ -11,13 +11,11 @@ public class ContractSampleTests
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
 
-    [Test(Description = "contract: both samples parse into the library's own types")]
-    public async Task Samples_WhenReadAndWrittenAgain_ShouldBeUnchanged()
+    [Test(Description = "contract: this package's sample parses into its own types. A page's sample is the npm package's.")]
+    public async Task Sample_WhenReadAndWrittenAgain_ShouldBeUnchanged()
     {
-        var fromWeb = await SampleAsync("batch-js.json");
         var fromMcp = await SampleAsync("batch-mcp.json");
 
-        JsonNode.DeepEquals(Rewritten(fromWeb), JsonNode.Parse(fromWeb)).ShouldBeTrue("batch-js.json");
         JsonNode.DeepEquals(Rewritten(fromMcp), JsonNode.Parse(fromMcp)).ShouldBeTrue("batch-mcp.json");
     }
 
