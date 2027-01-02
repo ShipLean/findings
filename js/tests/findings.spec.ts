@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import type { Batch } from '../src/wire.js';
 import { expect, test } from './support/fixtures.js';
-import { open } from './support/page.js';
+import { batches, hide, open, sentCount, stopClock } from './support/page.js';
 
 const sample = readFileSync(new URL('../../contract/batch-js.json', import.meta.url), 'utf8').trim();
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
@@ -16,21 +16,9 @@ const start = (page: Page, collector: string, person: string | number = 'p1') =>
   );
 const track = (page: Page, ...names: string[]) =>
   page.evaluate((all) => all.forEach((name) => window.findings.track(name)), names);
-const sentCount = (page: Page) => page.evaluate(() => window.sent.length);
-const batches = (page: Page) => page.evaluate(() => window.sent.map((request) => JSON.parse(request.body) as Batch));
-const names = (batch: Batch | undefined) => batch?.events.map((event) => event.name);
-const hide = (page: Page, state: 'hidden' | 'visible') =>
-  page.evaluate((value) => {
-    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
-    document.dispatchEvent(new Event('visibilitychange'));
-  }, state);
-
-/** A clock that stands still until the test moves it. */
-async function stopClock(page: Page, at = Date.UTC(2027, 0, 1)): Promise<void> {
-  await page.clock.install({ time: at - 3_600_000 }); // time runs until the pause, however long that takes
-  await page.clock.pauseAt(at);
-}
-
+/** The names of what was tracked: the two signals are session.spec.ts's. */
+const names = (batch: Batch | undefined) =>
+  batch?.events.map((event) => event.name).filter((name) => name !== 'session.active' && name !== 'user.active');
 /** What the page warned, and what it threw, unhandled rejections included. */
 function watch(page: Page): { warnings: string[]; errors: Error[] } {
   const seen = { warnings: [] as string[], errors: [] as Error[] };
@@ -102,30 +90,37 @@ test('the request: no cookie, no preflight, and the body of contract/batch-js.js
   app,
   collector,
 }) => {
-  await context.addCookies([{ name: 'session', value: 'secret', domain: '127.0.0.1', path: '/' }]);
-  await stopClock(page, 1798695667000);
+  await context.addCookies([
+    { name: 'session', value: 'secret', domain: '127.0.0.1', path: '/' },
+    { name: 'findings_session', value: '5f0c6b1d9e8a47c2b3d4e5f60718293a', domain: '127.0.0.1', path: '/' },
+  ]);
+  await stopClock(page, 1798695666000);
   await open(page, app.url);
-  // The cookie is one the browser would send to both collectors.
+  // The cookies are ones the browser would send to both collectors.
   await page.evaluate((url) => fetch(url, { method: 'POST', credentials: 'include' }).catch(() => 0), collector.url);
-  expect((await collector.received(1))[0]!.headers.cookie).toBe('session=secret');
-  await page.evaluate(() => void (window.sent.length = 0));
+  expect((await collector.received(1))[0]!.headers.cookie).toContain('session=secret');
+  await page.evaluate(() => void (window.sent.length = window.settled = 0));
 
   const run = async (url: string) => {
-    await page.evaluate((to) => {
-      window.findings.start({ app: 'Notes App', person: '7b1e0f52-0c7e-4a0e-9d5f-3f1c2a6b8d10', collector: to });
-      window.findings.track('note.exported', 12, { format: 'pdf', variant: 'B' });
-    }, url);
+    await page.evaluate((to) => window.findings.start({ app: 'Notes App', collector: to }), url);
+    await hide(page, 'hidden'); // session.active goes alone, so the next batch is the sample's
+    await expect.poll(() => page.evaluate(() => window.settled)).toBe(1);
+    await page.evaluate(() =>
+      window.findings.identify('7b1e0f52-0c7e-4a0e-9d5f-3f1c2a6b8d10', { admin: 'yes', backups: 's3' }),
+    );
+    await page.clock.setSystemTime(1798695667000);
+    await page.evaluate(() => window.findings.track('note.exported', 12, { format: 'pdf', variant: 'B' }));
     await page.clock.setSystemTime(1798695670100);
     await hide(page, 'hidden');
-    await page.clock.setSystemTime(1798695667000);
+    await page.clock.setSystemTime(1798695666000);
   };
   await run(collector.url);
-  const requests = await collector.received(2);
+  const requests = await collector.received(3);
 
-  expect(requests.map((request) => request.method)).toEqual(['POST', 'POST']);
-  expect(requests[1]!.headers['content-type']).toBe('text/plain');
-  expect(requests[1]!.headers.cookie).toBeUndefined();
-  expect(requests[1]!.body).toBe(sample.replace('js/0.1.0', `js/${version}`));
+  expect(requests.map((request) => request.method)).toEqual(['POST', 'POST', 'POST']);
+  expect(requests[2]!.headers['content-type']).toBe('text/plain');
+  expect(requests[2]!.headers.cookie).toBeUndefined();
+  expect(requests[2]!.body).toBe(sample.replace('js/0.1.0', `js/${version}`));
   expect(await page.evaluate(() => window.sent[0])).toMatchObject({
     keepalive: true,
     credentials: 'omit',
@@ -134,7 +129,9 @@ test('the request: no cookie, no preflight, and the body of contract/batch-js.js
 
   // A collector on the app's own address would get cookies by default.
   const sameOrigin = page.waitForRequest(`${app.url}v1/findings`);
-  await run('/v1/findings');
+  await page.evaluate(() => void (window.sent.length = window.settled = 0));
+  await page.evaluate(() => window.findings.start({ app: 'Notes App', collector: '/v1/findings' }));
+  await hide(page, 'hidden');
   expect((await (await sameOrigin).allHeaders()).cookie).toBeUndefined();
 });
 
@@ -194,25 +191,23 @@ test('start: without a collector, sends to shiplean.app', async ({ page, app }) 
   ]);
 });
 
-test('before start: events wait, and none is sent without start', async ({ page, app, collector }) => {
+test('track before start is dropped', async ({ page, app, collector }) => {
   await stopClock(page);
   await open(page, app.url);
 
   await track(page, 'app.opened');
-  await page.clock.runFor(3_600_000);
-  await hide(page, 'hidden');
-  await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide')));
-  expect(await sentCount(page)).toBe(0);
-
-  await start(page, collector.url, 0);
+  await start(page, collector.url);
+  await track(page, 'deck.exported');
   await page.clock.runFor(10_000);
 
-  const [batch] = await batches(page);
-  expect(names(batch)).toEqual(['app.opened']);
-  expect(batch!.person).toBe('0');
+  expect(names((await batches(page))[0])).toEqual(['deck.exported']);
 });
 
-test('start: no person, no sending, and a warning', async ({ page, app, collector }) => {
+test('start: without a person only the visit is sent, and an unusable person is ignored with one warning', async ({
+  page,
+  app,
+  collector,
+}) => {
   const seen = watch(page);
   await stopClock(page);
   await open(page, app.url);
@@ -221,15 +216,14 @@ test('start: no person, no sending, and a warning', async ({ page, app, collecto
     for (const person of ['', undefined, null, NaN, Infinity, {}]) {
       window.findings.start({ app: 'ExampleApp', person: person as string, collector: url });
     }
-    window.findings.track('deck.exported');
   }, collector.url);
   await page.clock.runFor(60_000);
-  expect(await sentCount(page)).toBe(0);
-  expect(seen.warnings).toEqual(['findings: not started: no person']);
 
-  await start(page, collector.url);
-  await page.clock.runFor(10_000);
-  expect(await sentCount(page)).toBe(1);
+  const [batch, ...more] = await batches(page);
+  expect(more).toEqual([]);
+  expect(batch!.person).toBeUndefined();
+  expect(batch!.events.map((event) => event.name)).toEqual(['session.active']);
+  expect(seen.warnings).toEqual(['findings: person ignored: none']);
 });
 
 test('a failure: the batch is dropped, then a pause of 1 minute, 2 minutes, up to 1 hour', async ({
@@ -266,7 +260,9 @@ test('a failure: the batch is dropped, then a pause of 1 minute, 2 minutes, up t
 
   await collector.listen();
   collector.answer(204);
-  await page.clock.runFor(3_600_000); // the last pause ends with nothing waiting
+  await page.clock.runFor(3_600_000); // the last pause ends with no event waiting, and the signals still owed
+  expect(await sentCount(page)).toBe(++sends);
+  await expect.poll(() => page.evaluate(() => window.settled)).toBe(sends);
   await track(page, 'left');
   await hide(page, 'hidden'); // no pause now, so leaving sends again
   expect(await sentCount(page)).toBe(++sends);
@@ -437,7 +433,7 @@ test('the limit: an event of 400 characters is kept, one of 401 is dropped', asy
 
   const [batch] = await batches(page);
   expect(names(batch)).toEqual(['full']);
-  expect(JSON.stringify(batch!.events[0])).toHaveLength(400);
+  expect(JSON.stringify(batch!.events.at(-1))).toHaveLength(400);
   expect(seen.warnings).toEqual(['findings: event dropped: over 400 characters']);
 });
 
@@ -492,7 +488,10 @@ test('a collector that hangs: leaving the page is not held up', async ({ page, a
   await page.goto(`${app.url}next`, { timeout: 5000 });
 
   expect(await page.title()).toBe('ExampleApp');
-  expect(await collector.received(1)).toHaveLength(1);
+  // Leaving hides the page and then closes it: the unanswered signals go both times, the event once.
+  const [first, second] = await collector.received(2);
+  expect(names(JSON.parse(first!.body) as Batch)).toEqual(['deck.exported']);
+  expect(names(JSON.parse(second!.body) as Batch)).toEqual([]);
 });
 
 test('track: a circular tag, a BigInt and a getter that throws lose that event only', async ({
@@ -595,9 +594,10 @@ test('track: a bad name is dropped and the others are sent', async ({ page, app,
 
   const [batch] = await batches(page);
   expect(names(batch)).toEqual(['Deck._:/-9', longest, 'limits', 'nulls']);
-  expect(Object.keys(batch!.events[2]!.tags!)).toHaveLength(10);
-  expect(batch!.events[2]!.tags!.k0).toBe(0);
-  expect(Object.keys(batch!.events[3]!)).toEqual(['name', 'at']);
+  const [, , , , limits, nulls] = batch!.events; // after the two signals and two events
+  expect(Object.keys(limits!.tags!)).toHaveLength(10);
+  expect(limits!.tags!.k0).toBe(0);
+  expect(Object.keys(nulls!)).toEqual(['name', 'at']);
   expect(seen.warnings).toHaveLength(1);
 });
 
@@ -614,14 +614,14 @@ for (const [what, id] of [
     const seen = watch(page);
     await stopClock(page);
     await open(page, app.url);
-    await track(page, 'app.opened');
 
     await start(page, collector.url, id);
+    await track(page, 'app.opened');
     await page.clock.runFor(10_000);
 
     const [batch] = await batches(page);
-    expect(names(batch)).toEqual(['app.opened']);
-    expect(Object.keys(batch!)).toEqual(['app', 'library', 'sent', 'events']);
+    expect(batch!.events.map((event) => event.name)).toEqual(['session.active', 'app.opened']);
+    expect(Object.keys(batch!)).toEqual(['app', 'library', 'session', 'sent', 'events']);
     expect(seen.warnings).toEqual(['findings: person id left out: too long or unreadable text']);
   });
 }

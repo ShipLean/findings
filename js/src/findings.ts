@@ -186,8 +186,10 @@ function renew(): void {
 
 // Nothing of a press or a key is read. A page that is hidden or left sends; anything else is use.
 function heard({ type }: Event): void {
-  if (type !== 'pagehide' && document.visibilityState !== 'hidden') renew();
-  else if (!pause) send();
+  try {
+    if (type !== 'pagehide' && document.visibilityState !== 'hidden') renew();
+    else if (!pause) send();
+  } catch {} // an app that broke what renewing needs
 }
 
 // The same listener is only ever added once.
