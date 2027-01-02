@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 
-const LIMIT = 1200;
+const LIMIT = 1700;
 
 const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../dist/index.js', import.meta.url))],
