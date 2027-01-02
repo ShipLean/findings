@@ -10,21 +10,31 @@ npm install @shiplean/findings
 
 ## Use
 
-Start when your JavaScript loads. Ask your own server first, and start only if counting is on. The address `/counting` is an example: your server answers with the app's name, or with `null` when counting is off.
+Start when your JavaScript loads. Ask your own server first, and start only if counting is on. The address `/counting` is an example: your server answers with the app's name, or with `null` when counting is off. Your app must not wait for the answer, or break without it.
 
 ```ts
 import { findings } from '@shiplean/findings';
 
-const answer = await fetch('/counting');
-const counting: { app: string; collector?: string } | null = await answer.json();
-if (counting) findings.start(counting);
+async function startCounting() {
+  try {
+    const answer = await fetch('/counting');
+    if (!answer.ok) return;
+    const counting: { app: string; collector?: string } | null = await answer.json();
+    if (counting) findings.start(counting);
+  } catch {
+    // No answer: nothing is counted, and the app goes on.
+  }
+}
+
+const started = startCounting(); // not awaited
+
+// Call this after sign-in, and again on each load while someone is signed in.
+export function signedIn(userId: string) {
+  void started.then(() => findings.identify(userId));
+}
 ```
 
-After sign-in, and again on each load while someone is signed in, say who it is. Call it after `start`:
-
-```ts
-findings.identify(user.id);
-```
+`identify` says who is signed in. It does nothing before `start`, so it waits here for `startCounting` to finish. Uses tracked before `start` are lost.
 
 Then count what is used:
 
@@ -42,7 +52,7 @@ findings.stop();
 
 `start` and `identify` send by themselves. Without `identify`, visits and uses are counted, but nobody counts as an active user.
 
-Tags on `identify` say how the server is set up, so that you can compare setups:
+Tags on `identify` say how the server is set up, so that you can compare setups. Give them in the same place, after `start`:
 
 ```ts
 findings.identify(user.id, { backups: 's3' });
@@ -97,7 +107,7 @@ In some countries a cookie for statistics needs the visitor's consent. Your app 
 - Two signals the library adds by itself: `session.active` on each load and for each new session, and `user.active`, with the tags you gave `identify`, when someone is signed in.
 - What the browser adds to any request (never the page's address as `Referer`): your app's address as `Origin`, which tells installations apart, the `User-Agent`, the language, and the IP address it comes from.
 
-No page views, clicks, keys or errors are read or sent. The session's id is kept in the cookie `findings_session`: a random id, in a cookie only for your own site, that lasts until 30 minutes after the last use. The id goes in the request to the collector; the cookie itself does not. Don't put names, email addresses or text people wrote into names or tags.
+It doesn't say which page was open. Nothing about a click, a key or an error is read or sent. The session's id is kept in the cookie `findings_session`: a random id, in a cookie only for your own site, that lasts until 30 minutes after the last use. The id goes in the request to the collector; the cookie itself does not. Don't put names, email addresses or text people wrote into names or tags.
 
 ## Turning it off
 
@@ -116,7 +126,7 @@ use: { launchOptions: { proxy: { server: 'http://127.0.0.1:9', bypass: 'localhos
 - Events wait in memory, at most 50; the next one is dropped. The two signals come on top. What waits before the first `identify` is sent under that person.
 - One request goes 10 seconds after the first waiting event or signal, and one when the page is hidden or left.
 - When the person or the session changes, what waits is sent at once under the earlier one. During a pause it is dropped instead.
-- Anything but a `204` within 10 seconds drops that request's events. They are not sent again. The two signals go with each request until one is answered `204`. The library then pauses for 1 minute, doubling each time up to 1 hour, until a request succeeds. Requests that fail during a pause don't lengthen it.
+- Anything but a `204` within 10 seconds drops that request's events. They are not sent again. The library then pauses for 1 minute, doubling each time up to 1 hour, until a request succeeds. Requests that fail during a pause don't lengthen it. The two signals are the exception: they go with each request until one is answered `204`.
 - It never throws, and nothing waits for the collector.
 - On a server that renders the page there is no `window`, and it does nothing.
 
