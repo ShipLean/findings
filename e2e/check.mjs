@@ -135,19 +135,25 @@ async function startBrowser() {
   return browser;
 }
 
-async function openPage(browser, installation, app, person) {
-  const context = await browser.newContext();
+/** The collector's answer to the page's next batch that has `holding` in it. */
+const sends = (page, seconds, holding = '') =>
+  page.waitForResponse(
+    (response) =>
+      response.url() === collector && response.request().method() === 'POST' && response.request().postData().includes(holding),
+    { timeout: seconds * 1000 },
+  );
+
+/** A tab in `context`, which is one browser: its tabs share the session's cookie. `stored` is the answer to who is signed in. */
+async function openPage(context, installation, app, person) {
   const page = await context.newPage();
   page.on('pageerror', (error) => differences.push(`The page ${installation} threw: ${error.message}`));
+  // The library sends by itself, so this listens before the page opens.
+  const stored = sends(page, 30, '"user.active"');
+  stored.catch(() => {}); // who awaits it gets the failure
   await page.goto(`http://${installation}/?${new URLSearchParams({ app, person, collector })}`);
   await page.locator('body[data-ready]').waitFor();
-  return page;
+  return { page, stored };
 }
-
-const sends = (page, seconds) =>
-  page.waitForResponse((response) => response.url() === collector && response.request().method() === 'POST', {
-    timeout: seconds * 1000,
-  });
 
 /** Clicks each button, and checks that the page did its own work. */
 async function click(page, ...buttons) {
@@ -213,15 +219,39 @@ async function call(server, installation, person, tool) {
 
 // ---- What ShipLean gives back ----
 
-const row = (name, source, people, count, number = null) => ({ name, source, people, uses: count, uses_before: 0, number_total: number });
-const together = (people, count) => ({
+// Every report here is of one installation or of none, and everyone in it is active on the one day it counts.
+const row = (name, source, people, count, daily, share, per100, number = null) => ({
+  name,
+  source,
   people,
-  people_share_percent: people === null ? null : 100,
+  uses: count,
+  uses_before: 0,
+  number_total: number,
+  daily_share_percent: daily,
+  people_share_percent: share,
+  uses_per_100_sessions: per100,
+  installations: count === 0 ? 0 : 1,
+});
+const together = (people, count, per100) => ({
+  people,
+  people_share_percent: 100,
   uses: count,
   uses_before: 0,
   change_percent: null,
+  daily_share_percent: 100,
+  uses_per_100_sessions: per100,
+  installations: 1,
 });
-const tag = (value, people, count) => ({ value, people, uses: count, uses_before: 0 });
+const tag = (value, people, count) => ({ value, people, uses: count, uses_before: 0, installations: 1, compared: null });
+// Over 1 day, active a day is the number of active people.
+const active = (people, sessions) => ({
+  active_people: people,
+  active_daily: people,
+  sessions,
+  installations: 1,
+  installations_left_out: 0,
+  compared: null,
+});
 
 async function compareReport(project, app, args, expected) {
   const request = `findings_report ${JSON.stringify({ project, days: 1, ...args })}`;
@@ -252,10 +282,12 @@ async function signIn() {
   };
 }
 
-const viewRow = (name, source, count, people = 1, active = 1) => ({
+const viewRow = (name, source, count, people = 1, active = 1, daily = 100) => ({
   name,
   source,
   sourceLabel: source === 'web' ? 'Web' : 'MCP tool',
+  dailyShareLabel: `${daily}%`,
+  dailyShareLongLabel: `${daily}% a day`,
   peopleLabel: `${people} (${(100 * people) / active}%)`,
   peopleLongLabel: `${people} ${people === 1 ? 'person' : 'people'} (${(100 * people) / active}%)`,
   usesLabel: String(count),
@@ -276,7 +308,7 @@ async function compareView(get, id, app, installation, listed, expected) {
     appName: app,
     periodLabel: 'Last 28 days, compared with the 28 before',
     installationsLabel: installation,
-    activePeopleLabel: '1 active person',
+    activePeopleLabel: '1.0 active a day · 1 in 28 days · 1 visit',
     installation,
     empty: false,
     namesNote: null,
@@ -317,13 +349,23 @@ async function run() {
   const otherServer = await startServer(otherApp);
 
   step('clicking and calling');
-  const pages = [
-    await openPage(browser, one, notesApp, 'person-1'),
-    await openPage(browser, one, notesApp, 'person-2'),
-    await openPage(browser, two, notesApp, 'person-2'),
-    await openPage(browser, one, otherApp, 'person-1'),
+  const open = async (installation, app, person) => openPage(await browser.newContext(), installation, app, person);
+  const tabs = [
+    await open(one, notesApp, 'person-1'),
+    await open(one, notesApp, 'person-2'),
+    await open(two, notesApp, 'person-2'),
+    await open(one, otherApp, 'person-1'),
   ];
-  const sent = pages.map((page) => sends(page, 30));
+  // A second visit in the third browser, and the same person in one more: 1 active person and 2 sessions there.
+  tabs.push(await openPage(tabs[2].page.context(), two, notesApp, 'person-2'));
+  tabs.push(await open(two, notesApp, 'person-2'));
+  // Shares count from the first time somebody was said to be signed in, so the uses come after that is stored.
+  for (const [index, response] of (await Promise.all(tabs.map((tab) => tab.stored))).entries()) {
+    compare(`The collector's answer to who is signed in on page ${index + 1}`, response.status(), 204);
+  }
+
+  const pages = tabs.slice(0, 4).map((tab) => tab.page);
+  const sent = pages.map((page) => sends(page, 30, '"note.'));
   await click(pages[0], 'export-pdf', 'export-text', 'pin');
   await click(pages[1], 'export-pdf');
   await click(pages[2], 'export-pdf');
@@ -345,15 +387,16 @@ async function run() {
 
   step('comparing findings_report');
   // Two people on the first host and one on the second: counting everyone as one, or each batch as its own, shows.
+  // Uses per 100 sessions leaves the agents' calls out: 3 and 1 web uses in 2 sessions, and 4 together.
   await compareReport(notes, notesApp, { names, installation: one }, {
-    active_people: 2,
+    ...active(2, 2),
     names: [
-      row('add_note', 'mcp', 2, 3, 9),
-      row('note.exported', 'web', 2, 3, 27),
-      row('delete_note', 'mcp', 1, 1),
-      row('note.pinned', 'web', 1, 1),
+      row('add_note', 'mcp', 2, 3, 100, 100, null, 9),
+      row('note.exported', 'web', 2, 3, 100, 100, 150, 27),
+      row('delete_note', 'mcp', 1, 1, 50, 50, null),
+      row('note.pinned', 'web', 1, 1, 50, 50, 50),
     ],
-    together: together(2, 8),
+    together: together(2, 8, 200),
     by_tag: null,
   });
   const byTag = (name, by_tag, values) =>
@@ -361,15 +404,26 @@ async function run() {
   await byTag('note.exported', 'variant', [tag('B', 2, 2), tag('A', 1, 1)]);
   await byTag('note.exported', 'format', [tag('pdf', 2, 2), tag('text', 1, 1)]);
   await byTag('add_note', 'template', [tag('weekly', 2, 3)]);
+  // The tag the page gave to `identify`. The library may send a signal twice, so its uses aren't compared.
+  const signal = await report(notes, { names: ['user.active'], installation: one, by_tag: 'backups' });
+  compare(
+    'findings_report, who sent user.active by its tag',
+    signal.by_tag.map(({ value, people, installations }) => ({ value, people, installations })),
+    [{ value: 's3', people: 2, installations: 1 }],
+  );
+  // Without names, the library's two signals are not among the most used.
+  const most = await report(notes, { installation: one });
+  compare('findings_report without names, the names', most.names.map((entry) => entry.name).sort(), [...names].sort());
   await compareReport(notes, notesApp, { names: ['note.exported', 'add_note'], installation: two }, {
-    active_people: 1,
-    names: [row('note.exported', 'web', 1, 1, 12), row('add_note', 'mcp', null, 0)],
-    together: together(1, 1),
+    ...active(1, 2),
+    // 1 web use in 2 sessions.
+    names: [row('note.exported', 'web', 1, 1, 100, 100, 50, 12), row('add_note', 'mcp', null, 0, 0, 0, null)],
+    together: together(1, 1, 50),
   });
   await compareReport(other, otherApp, { names: ['note.exported', 'add_note'], installation: one }, {
-    active_people: 1,
-    names: [row('add_note', 'mcp', 1, 1, 3), row('note.exported', 'web', 1, 1, 3)],
-    together: together(1, 2),
+    ...active(1, 1),
+    names: [row('add_note', 'mcp', 1, 1, 100, 100, null, 3), row('note.exported', 'web', 1, 1, 100, 100, 100, 3)],
+    together: together(1, 2, 100),
   });
 
   // Over all installations, what this run added: nothing of one app's may show in the other. The longest period, so
@@ -377,14 +431,22 @@ async function run() {
   const afterNotes = await report(notes, long);
   const afterOther = await report(other, long);
   const added = (before, after, read) => Object.fromEntries(names.map((name) => [name, read(after, name) - read(before, name)]));
+  // A person counts once in each installation: 2 on the first host and 1 on the second. Sessions are 2 on each.
   const expectedAdded = [
-    [notes, beforeNotes, afterNotes, [4, 1, 3, 1], [39, 0, 9, 0]],
-    [other, beforeOther, afterOther, [1, 0, 1, 0], [3, 0, 3, 0]],
+    [notes, beforeNotes, afterNotes, [4, 1, 3, 1], [39, 0, 9, 0], [3, 4, 2, 0]],
+    [other, beforeOther, afterOther, [1, 0, 1, 0], [3, 0, 3, 0], [1, 1, 1, 0]],
   ];
-  for (const [project, before, after, counts, numbers] of expectedAdded) {
+  const totals = ['active_people', 'sessions', 'installations', 'installations_left_out'];
+  for (const [project, before, after, counts, numbers, people] of expectedAdded) {
     const request = `findings_report ${JSON.stringify({ project, ...long })}`;
     compare(`${request}, uses added`, added(before, after, uses), Object.fromEntries(names.map((name, i) => [name, counts[i]])));
     compare(`${request}, numbers added`, added(before, after, total), Object.fromEntries(names.map((name, i) => [name, numbers[i]])));
+    // Null before there was anything to count.
+    compare(
+      `${request}, ${totals.join(', ')} added`,
+      totals.map((key) => after[key] - (before[key] ?? 0)),
+      people,
+    );
   }
 
   if (local) {
@@ -393,16 +455,21 @@ async function run() {
     const all = await get('/api/projects');
     const id = (key) => all.find((project) => project.key === key).id;
     await compareView(get, id(notes), notesApp, one, [one, two], {
-      activePeopleLabel: '2 active people',
+      // Below 10, active a day has one decimal.
+      activePeopleLabel: '2.0 active a day · 2 in 28 days · 2 visits',
       names: [
         viewRow('add_note', 'mcp', 3, 2, 2),
         viewRow('note.exported', 'web', 3, 2, 2),
-        viewRow('delete_note', 'mcp', 1, 1, 2),
-        viewRow('note.pinned', 'web', 1, 1, 2),
+        viewRow('delete_note', 'mcp', 1, 1, 2, 50),
+        viewRow('note.pinned', 'web', 1, 1, 2, 50),
       ],
       agents: agents(4),
     });
-    await compareView(get, id(notes), notesApp, two, [one, two], { names: [viewRow('note.exported', 'web', 1)], agents: null });
+    await compareView(get, id(notes), notesApp, two, [one, two], {
+      activePeopleLabel: '1.0 active a day · 1 in 28 days · 2 visits',
+      names: [viewRow('note.exported', 'web', 1)],
+      agents: null,
+    });
     await compareView(get, id(other), otherApp, one, [one], {
       names: [viewRow('add_note', 'mcp', 1), viewRow('note.exported', 'web', 1)],
       agents: agents(1),
@@ -414,7 +481,8 @@ async function run() {
 
 /** With ShipLean stopped nothing changes for the app, and counting resumes after the first pause of a minute. */
 async function outage(browser, server, installation, project, app) {
-  const page = await openPage(browser, installation, app, 'person-1');
+  const { page, stored } = await openPage(await browser.newContext(), installation, app, 'person-1');
+  compare("The collector's answer to who is signed in before the outage", (await stored).status(), 204);
 
   if (ending) return;
   step('stopping ShipLean');
@@ -454,9 +522,9 @@ async function outage(browser, server, installation, project, app) {
 
   // Only what came after: the batches that failed are gone.
   await compareReport(project, app, { names: ['note.exported', 'add_note'], installation }, {
-    active_people: 1,
-    names: [row('add_note', 'mcp', 1, 1, 3), row('note.exported', 'web', 1, 1, 3)],
-    together: together(1, 2),
+    ...active(1, 1),
+    names: [row('add_note', 'mcp', 1, 1, 100, 100, null, 3), row('note.exported', 'web', 1, 1, 100, 100, 100, 3)],
+    together: together(1, 2, 100),
   });
 }
 
