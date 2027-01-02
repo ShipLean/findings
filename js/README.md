@@ -26,11 +26,11 @@ async function startCounting() {
   }
 }
 
-const started = startCounting(); // not awaited
+let started = startCounting(); // not awaited
 
 // Call this after sign-in, and again on each load while someone is signed in.
 export function signedIn(userId: string) {
-  void started.then(() => findings.identify(userId));
+  started = started.then(() => findings.identify(userId));
 }
 ```
 
@@ -75,7 +75,22 @@ findings.track('theme.changed', undefined, { variant: 'A' });
 
 An event that breaks a rule is dropped. Tags on `identify` follow the same rules; bad tags are left out, and the person is still counted. An empty or missing person is ignored. A person over 200 characters, or with such text, is left out: the uses are still counted, without a person, and that person is not an active user. Without a usable `app`, `start` does not start. The console gets one warning for the page, for the first of these.
 
-After someone signs out, load the page again. Without a load, call `stop`, then `start`. Otherwise uses still go out under the person before, until `identify` names another.
+## Signing out and the admin's switch
+
+After someone signs out, load the page again. Otherwise uses still go out under the person before, until `identify` names another.
+
+Without a page load, and when your admin changes the setting, call `stop`, then ask your server again and start:
+
+```ts
+export function countAgain() {
+  started = started.then(() => {
+    findings.stop();
+    return startCounting();
+  });
+}
+```
+
+Call `countAgain`, then `signedIn` if somebody is signed in. Both wait their turn behind `started`. Without that, the next person's `identify` can run before `start` and be lost, and an answer that was on its way can turn counting back on after the admin turned it off.
 
 ## Content security policy
 
@@ -124,7 +139,8 @@ use: { launchOptions: { proxy: { server: 'http://127.0.0.1:9', bypass: 'localhos
 ## How it sends
 
 - Events wait in memory, at most 50; the next one is dropped. The two signals come on top. What waits before the first `identify` is sent under that person.
-- One request goes 10 seconds after the first waiting event or signal, and one when the page is hidden or left.
+- One request goes 10 seconds after the first waiting event or signal, and one when the page is hidden or left. A page that closes may send the two signals twice, which changes no number.
+- Call `start` once for each page load, not on every render: each call sends `session.active` again.
 - When the person or the session changes, what waits is sent at once under the earlier one. During a pause it is dropped instead.
 - Anything but a `204` within 10 seconds drops that request's events. They are not sent again. The library then pauses for 1 minute, doubling each time up to 1 hour, until a request succeeds. Requests that fail during a pause don't lengthen it. The two signals are the exception: they go with each request until one is answered `204`.
 - It never throws, and nothing waits for the collector.
