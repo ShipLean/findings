@@ -506,7 +506,7 @@ test('stop removes the cookie and sends nothing more, and start after it works',
   await track(page, 'dropped');
 
   await page.evaluate(() => window.findings.stop());
-  expect(await cookies(context)).toEqual([]);
+  await expect.poll(() => cookies(context)).toEqual([]); // WebKit tells Playwright a few ms late
   await track(page, 'after.stop');
   await identify(page, 'p2');
   await page.keyboard.press('a');
@@ -632,7 +632,7 @@ test('stop: the cookie is removed and stays removed when the page broke removeEv
   });
 
   await page.evaluate(() => window.findings.stop());
-  expect(await cookies(context)).toEqual([]);
+  await expect.poll(() => cookies(context)).toEqual([]); // WebKit tells Playwright a few ms late
   // The listeners are still there.
   await page.keyboard.press('a');
   await run(page, 60 * MINUTE);
