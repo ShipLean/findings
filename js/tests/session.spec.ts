@@ -92,9 +92,9 @@ test('start alone sends session.active without a person, and sets the cookie wit
   expect(await sentCount(page)).toBe(1);
 });
 
-test('start: on https the cookie is Secure', async ({ page, context, app, collector }) => {
+test('start: on https the cookie is Secure', async ({ page, context, app, collector, guard }) => {
   // Answered by the test from the page server: nothing goes to this address.
-  await page.route('https://app.example.com/**', async (route) => {
+  await page.route('https://app.invalid/**', async (route) => {
     const response = await fetch(new URL(new URL(route.request().url()).pathname, app.url));
     await route.fulfill({
       status: response.status,
@@ -102,13 +102,15 @@ test('start: on https the cookie is Secure', async ({ page, context, app, collec
       body: await response.text(),
     });
   });
-  await open(page, 'https://app.example.com/');
+  await open(page, 'https://app.invalid/');
 
   await start(page, collector.url);
 
   const [written] = await page.evaluate(() => window.cookieWrites);
   expect(written).toMatch(/^findings_session=[0-9a-f]{32}; Path=\/; Max-Age=1800; SameSite=Lax; Secure$/);
-  expect(await cookies(context)).toEqual([expect.objectContaining({ domain: 'app.example.com', secure: true })]);
+  expect(await cookies(context)).toEqual([expect.objectContaining({ domain: 'app.invalid', secure: true })]);
+  // WebKit connects ahead to a page's host, although the test answers for it. The guard stopped that.
+  expect(guard.take().filter((stopped) => stopped !== 'app.invalid:443')).toEqual([]);
 });
 
 test('a reload and a second tab send the same session', async ({ page, context, app, collector }) => {
