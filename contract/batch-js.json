@@ -1,1 +1,1 @@
-{"app":"Notes App","library":"js/0.1.0","person":"7b1e0f52-0c7e-4a0e-9d5f-3f1c2a6b8d10","sent":1798695670100,"events":[{"name":"note.exported","number":12,"tags":{"format":"pdf","variant":"B"},"at":1798695667000}]}
+{"app":"Notes App","library":"js/0.1.0","person":"7b1e0f52-0c7e-4a0e-9d5f-3f1c2a6b8d10","session":"5f0c6b1d9e8a47c2b3d4e5f60718293a","sent":1798695670100,"events":[{"name":"user.active","tags":{"admin":"yes","backups":"s3"},"at":1798695666000},{"name":"note.exported","number":12,"tags":{"format":"pdf","variant":"B"},"at":1798695667000}]}

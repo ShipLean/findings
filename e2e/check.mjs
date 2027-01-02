@@ -220,25 +220,30 @@ async function call(server, installation, person, tool) {
 // ---- What ShipLean gives back ----
 
 // Every report here is of one installation or of none, and everyone in it is active on the one day it counts.
-const row = (name, source, people, count, daily, share, per100, number = null) => ({
+// `sessions` and `sessionAdoption` are null for an agents' tool, whose calls have no session.
+const row = (name, source, people, count, adoption, share, sessions, sessionAdoption, per100, number = null) => ({
   name,
   source,
   people,
   uses: count,
   uses_before: 0,
   number_total: number,
-  daily_share_percent: daily,
+  adoption_percent: adoption,
   people_share_percent: share,
+  sessions,
+  session_adoption_percent: sessionAdoption,
   uses_per_100_sessions: per100,
   installations: count === 0 ? 0 : 1,
 });
-const together = (people, count, per100) => ({
+const together = (people, count, sessions, sessionAdoption, per100) => ({
   people,
   people_share_percent: 100,
   uses: count,
   uses_before: 0,
   change_percent: null,
-  daily_share_percent: 100,
+  adoption_percent: 100,
+  sessions,
+  session_adoption_percent: sessionAdoption,
   uses_per_100_sessions: per100,
   installations: 1,
 });
@@ -282,14 +287,19 @@ async function signIn() {
   };
 }
 
-const viewRow = (name, source, count, people = 1, active = 1, daily = 100) => ({
+// `sessions` of `all` are the ones with the name: none for an agents' tool, which shows dashes.
+const viewRow = (name, source, count, { people = 1, active = 1, adoption = 100, sessions = null, all = 1 } = {}) => ({
   name,
   source,
   sourceLabel: source === 'web' ? 'Web' : 'MCP tool',
-  dailyShareLabel: `${daily}%`,
-  dailyShareLongLabel: `${daily}% a day`,
+  adoptionLabel: `${adoption}%`,
+  adoptionLongLabel: `${adoption}% adoption`,
+  sessionAdoptionLabel: sessions === null ? '–' : `${(100 * sessions) / all}%`,
+  sessionAdoptionLongLabel: sessions === null ? null : `${(100 * sessions) / all}% adoption`,
   peopleLabel: `${people} (${(100 * people) / active}%)`,
   peopleLongLabel: `${people} ${people === 1 ? 'person' : 'people'} (${(100 * people) / active}%)`,
+  sessionsLabel: sessions === null ? '–' : String(sessions),
+  sessionsLongLabel: sessions === null ? null : `${sessions} ${sessions === 1 ? 'session' : 'sessions'}`,
   usesLabel: String(count),
   usesBeforeLabel: '0',
   changeLabel: 'New',
@@ -308,7 +318,7 @@ async function compareView(get, id, app, installation, listed, expected) {
     appName: app,
     periodLabel: 'Last 28 days, compared with the 28 before',
     installationsLabel: installation,
-    activePeopleLabel: '1.0 active a day · 1 in 28 days · 1 visit',
+    activePeopleLabel: '1.0 active a day · 1 in 28 days · 1 session',
     installation,
     empty: false,
     namesNote: null,
@@ -387,16 +397,17 @@ async function run() {
 
   step('comparing findings_report');
   // Two people on the first host and one on the second: counting everyone as one, or each batch as its own, shows.
-  // Uses per 100 sessions leaves the agents' calls out: 3 and 1 web uses in 2 sessions, and 4 together.
+  // The numbers about sessions leave the agents' calls out. Of 2 sessions, both exported and one pinned:
+  // 3 and 1 web uses, and 4 together.
   await compareReport(notes, notesApp, { names, installation: one }, {
     ...active(2, 2),
     names: [
-      row('add_note', 'mcp', 2, 3, 100, 100, null, 9),
-      row('note.exported', 'web', 2, 3, 100, 100, 150, 27),
-      row('delete_note', 'mcp', 1, 1, 50, 50, null),
-      row('note.pinned', 'web', 1, 1, 50, 50, 50),
+      row('add_note', 'mcp', 2, 3, 100, 100, null, null, null, 9),
+      row('note.exported', 'web', 2, 3, 100, 100, 2, 100, 150, 27),
+      row('delete_note', 'mcp', 1, 1, 50, 50, null, null, null),
+      row('note.pinned', 'web', 1, 1, 50, 50, 1, 50, 50),
     ],
-    together: together(2, 8, 200),
+    together: together(2, 8, 2, 100, 200),
     by_tag: null,
   });
   const byTag = (name, by_tag, values) =>
@@ -416,14 +427,20 @@ async function run() {
   compare('findings_report without names, the names', most.names.map((entry) => entry.name).sort(), [...names].sort());
   await compareReport(notes, notesApp, { names: ['note.exported', 'add_note'], installation: two }, {
     ...active(1, 2),
-    // 1 web use in 2 sessions.
-    names: [row('note.exported', 'web', 1, 1, 100, 100, 50, 12), row('add_note', 'mcp', null, 0, 0, 0, null)],
-    together: together(1, 1, 50),
+    // 1 web use, in 1 of the 2 sessions.
+    names: [
+      row('note.exported', 'web', 1, 1, 100, 100, 1, 50, 50, 12),
+      row('add_note', 'mcp', null, 0, 0, 0, null, null, null),
+    ],
+    together: together(1, 1, 1, 50, 50),
   });
   await compareReport(other, otherApp, { names: ['note.exported', 'add_note'], installation: one }, {
     ...active(1, 1),
-    names: [row('add_note', 'mcp', 1, 1, 100, 100, null, 3), row('note.exported', 'web', 1, 1, 100, 100, 100, 3)],
-    together: together(1, 2, 100),
+    names: [
+      row('add_note', 'mcp', 1, 1, 100, 100, null, null, null, 3),
+      row('note.exported', 'web', 1, 1, 100, 100, 1, 100, 100, 3),
+    ],
+    together: together(1, 2, 1, 100, 100),
   });
 
   // Over all installations, what this run added: nothing of one app's may show in the other. The longest period, so
@@ -456,22 +473,22 @@ async function run() {
     const id = (key) => all.find((project) => project.key === key).id;
     await compareView(get, id(notes), notesApp, one, [one, two], {
       // Below 10, active a day has one decimal.
-      activePeopleLabel: '2.0 active a day · 2 in 28 days · 2 visits',
+      activePeopleLabel: '2.0 active a day · 2 in 28 days · 2 sessions',
       names: [
-        viewRow('add_note', 'mcp', 3, 2, 2),
-        viewRow('note.exported', 'web', 3, 2, 2),
-        viewRow('delete_note', 'mcp', 1, 1, 2, 50),
-        viewRow('note.pinned', 'web', 1, 1, 2, 50),
+        viewRow('add_note', 'mcp', 3, { people: 2, active: 2 }),
+        viewRow('note.exported', 'web', 3, { people: 2, active: 2, sessions: 2, all: 2 }),
+        viewRow('delete_note', 'mcp', 1, { active: 2, adoption: 50 }),
+        viewRow('note.pinned', 'web', 1, { active: 2, adoption: 50, sessions: 1, all: 2 }),
       ],
       agents: agents(4),
     });
     await compareView(get, id(notes), notesApp, two, [one, two], {
-      activePeopleLabel: '1.0 active a day · 1 in 28 days · 2 visits',
-      names: [viewRow('note.exported', 'web', 1)],
+      activePeopleLabel: '1.0 active a day · 1 in 28 days · 2 sessions',
+      names: [viewRow('note.exported', 'web', 1, { sessions: 1, all: 2 })],
       agents: null,
     });
     await compareView(get, id(other), otherApp, one, [one], {
-      names: [viewRow('add_note', 'mcp', 1), viewRow('note.exported', 'web', 1)],
+      names: [viewRow('add_note', 'mcp', 1), viewRow('note.exported', 'web', 1, { sessions: 1 })],
       agents: agents(1),
     });
   } else step("ShipLean isn't on this machine: the page's view is not read");
@@ -523,8 +540,11 @@ async function outage(browser, server, installation, project, app) {
   // Only what came after: the batches that failed are gone.
   await compareReport(project, app, { names: ['note.exported', 'add_note'], installation }, {
     ...active(1, 1),
-    names: [row('add_note', 'mcp', 1, 1, 100, 100, null, 3), row('note.exported', 'web', 1, 1, 100, 100, 100, 3)],
-    together: together(1, 2, 100),
+    names: [
+      row('add_note', 'mcp', 1, 1, 100, 100, null, null, null, 3),
+      row('note.exported', 'web', 1, 1, 100, 100, 1, 100, 100, 3),
+    ],
+    together: together(1, 2, 1, 100, 100),
   });
 }
 
