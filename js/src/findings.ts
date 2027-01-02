@@ -184,11 +184,12 @@ function renew(): void {
   }
 }
 
-// Nothing of a press or a key is read. A page that is hidden or left sends; anything else is use.
+// Nothing of a press or a key is read. A page that is left or becomes hidden sends; anything else is use.
 function heard({ type }: Event): void {
   try {
-    if (type !== 'pagehide' && document.visibilityState !== 'hidden') renew();
-    else if (!pause) send();
+    if (type === 'pagehide' || (type === 'visibilitychange' && document.visibilityState === 'hidden')) {
+      if (!pause) send();
+    } else if (app) renew(); // a page that broke removeEventListener still calls this after stop
   } catch {} // an app that broke what renewing needs
 }
 
@@ -275,9 +276,9 @@ export const findings = {
 
   stop(): void {
     try {
-      halt(); // on a server it throws here, having changed nothing
       session = undefined;
-      cookie('');
+      cookie(''); // before halt, which throws if the page broke removeEventListener
+      halt();
     } catch {}
   },
 };

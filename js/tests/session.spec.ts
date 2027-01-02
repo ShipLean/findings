@@ -614,6 +614,159 @@ test('a full queue still has room for the signals, and the batch is under 64 KiB
   expect(Buffer.byteLength(request!.body)).toBeLessThan(65_536);
 });
 
+test('stop: the cookie is removed and stays removed when the page broke removeEventListener', async ({
+  page,
+  context,
+  app,
+  collector,
+}) => {
+  const seen = watch(page);
+  await open(page, app.url);
+  await start(page, collector.url);
+  await run(page);
+  expect(await cookies(context)).toHaveLength(1);
+  await page.evaluate(() => {
+    window.removeEventListener = () => {
+      throw new Error('broken');
+    };
+  });
+
+  await page.evaluate(() => window.findings.stop());
+  expect(await cookies(context)).toEqual([]);
+  // The listeners are still there.
+  await page.keyboard.press('a');
+  await run(page, 60 * MINUTE);
+
+  expect(await cookies(context)).toEqual([]);
+  expect(await sentCount(page)).toBe(1);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a key or a press on a hidden page renews the session and sends nothing at once', async ({
+  page,
+  app,
+  collector,
+}) => {
+  await open(page, app.url);
+  await start(page, collector.url);
+  await run(page);
+  await hide(page, 'hidden');
+  await run(page, 31 * MINUTE);
+
+  await page.keyboard.press('a');
+  await page.mouse.click(10, 10);
+  expect(await sentCount(page)).toBe(1);
+  await run(page);
+
+  const [first, second] = await batches(page);
+  expect(second!.session).not.toBe(first!.session);
+  expect(second!.events.map((event) => event.name)).toEqual(['session.active']);
+});
+
+test('another tab’s session wins, and what waited goes under the one before', async ({ page, app, collector }) => {
+  const other = '0123456789abcdef0123456789abcdef';
+  await open(page, app.url);
+  await start(page, collector.url);
+  await run(page);
+  await track(page, 'before');
+  // As another tab would have written it.
+  await page.evaluate((id) => void (document.cookie = `findings_session=${id}; Path=/`), other);
+
+  await page.keyboard.press('a');
+  await run(page, 0); // what waited goes at once: its answer comes before the clock moves on
+  await run(page);
+
+  const [first, second, third] = await batches(page);
+  expect([second!.session, second!.events.map((event) => event.name)]).toEqual([first!.session, ['before']]);
+  expect([third!.session, third!.events.map((event) => event.name)]).toEqual([other, ['session.active']]);
+});
+
+test('a new session is written to the cookie at once, inside the minute', async ({ page, context, app, collector }) => {
+  await open(page, app.url);
+  await start(page, collector.url);
+  await context.clearCookies();
+
+  await page.keyboard.press('a');
+
+  expect(await page.evaluate(() => window.cookieWrites.length)).toBe(2);
+  expect(await cookies(context)).toHaveLength(1);
+});
+
+test('identify: a person that can’t be sent after one that can takes the owed user.active with it', async ({
+  page,
+  app,
+  collector,
+}) => {
+  await open(page, app.url);
+  await start(page, collector.url);
+  await identify(page, 'u1');
+
+  await identify(page, 'p'.repeat(201));
+  await run(page);
+
+  const [batch] = await batches(page);
+  expect([batch!.person, batch!.events.map((event) => event.name)]).toEqual([undefined, ['session.active']]);
+});
+
+for (const [when, again] of [
+  ['between stop and start', ['stop', 'answer', 'start']],
+  ['after a second start on a running library', ['start', 'answer']],
+] as const) {
+  test(`old answers change nothing: a 500 ${when} begins no pause`, async ({ page, app, collector }) => {
+    await open(page, app.url);
+    await holdFetch(page);
+    await start(page, collector.url);
+    await page.clock.runFor(10_000);
+
+    for (const step of again) {
+      if (step === 'stop') await page.evaluate(() => window.findings.stop());
+      else if (step === 'start') await start(page, collector.url);
+      else await page.evaluate(() => window.answer(500));
+    }
+    await page.clock.runFor(10_000);
+
+    expect(await sentCount(page)).toBe(2);
+  });
+}
+
+test('stop in a pause ends it: its end sends nothing after the next start', async ({ page, app, collector }) => {
+  collector.answer(500);
+  await open(page, app.url);
+  await start(page, collector.url);
+  await run(page); // fails: a pause until 1 minute from now
+
+  await page.evaluate(() => window.findings.stop());
+  collector.answer(204);
+  await start(page, collector.url);
+  await run(page);
+  await run(page, 45_000);
+  await track(page, 'kept'); // goes 5 seconds after the old pause would have ended
+  await run(page, 9_999);
+  expect(await sentCount(page)).toBe(2);
+  await run(page, 1);
+
+  expect((await names(page))[2]).toEqual(['kept']);
+});
+
+test('start with another collector is a stop that keeps the cookie, and then a start', async ({
+  page,
+  app,
+  collector,
+}) => {
+  await open(page, app.url);
+  await start(page, collector.url, 'p1');
+  await run(page);
+  await track(page, 'dropped');
+
+  await start(page, `${collector.url}/other`);
+  await run(page);
+
+  const [first, second] = await batches(page);
+  expect(await page.evaluate(() => window.sent[1]!.url)).toBe(`${collector.url}/other`);
+  expect([second!.person, second!.session]).toEqual([undefined, first!.session]);
+  expect(second!.events.map((event) => event.name)).toEqual(['session.active']);
+});
+
 test('start with another app is a stop that keeps the cookie, and then a start', async ({ page, app, collector }) => {
   await open(page, app.url);
   await start(page, collector.url, 'p1');

@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import type { Batch } from '../src/wire.js';
+import { expireCookiesOnTheTestClock } from './support/cookieJar.js';
 import { expect, test } from './support/fixtures.js';
 import { batches, hide, open, sentCount, stopClock } from './support/page.js';
+import type { StubCollector } from './support/stubCollector.js';
 
 const sample = readFileSync(new URL('../../contract/batch-js.json', import.meta.url), 'utf8').trim();
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
@@ -19,6 +21,9 @@ const track = (page: Page, ...names: string[]) =>
 /** The names of what was tracked: the two signals are session.spec.ts's. */
 const names = (batch: Batch | undefined) =>
   batch?.events.map((event) => event.name).filter((name) => name !== 'session.active' && name !== 'user.active');
+/** How many of the requests that have arrived hold the event. */
+const carrying = (collector: StubCollector, name: string) =>
+  collector.requests.filter((request) => names(JSON.parse(request.body) as Batch)?.includes(name)).length;
 /** What the page warned, and what it threw, unhandled rejections included. */
 function watch(page: Page): { warnings: string[]; errors: Error[] } {
   const seen = { warnings: [] as string[], errors: [] as Error[] };
@@ -62,8 +67,9 @@ for (const [how, leave] of [
 
     await leave(page, app.url);
 
-    const [request] = await collector.received(1);
-    expect(names(JSON.parse(request!.body) as Batch)).toEqual(['deck.exported']);
+    // Leaving can send twice, and the two arrive in either order: the event is in exactly one of them. A closing tab
+    // doesn't always get the second one out, so only the event is waited for.
+    await expect.poll(() => carrying(collector, 'deck.exported')).toBe(1);
   });
 }
 
@@ -189,6 +195,29 @@ test('start: without a collector, sends to shiplean.app', async ({ page, app }) 
   expect(await page.evaluate(() => window.sent.map((request) => request.url))).toEqual([
     'https://shiplean.app/v1/findings',
   ]);
+});
+
+test('without start, nothing is sent and no cookie is written', async ({ page, context, app, collector }) => {
+  await expireCookiesOnTheTestClock(context); // notes every write of a cookie
+  await stopClock(page);
+  await open(page, app.url);
+
+  await track(page, 'app.opened');
+  await page.evaluate(() => window.findings.identify('p1'));
+  await page.keyboard.press('a');
+  await page.clock.runFor(3_600_000);
+  await hide(page, 'hidden');
+  await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide')));
+
+  expect(await sentCount(page)).toBe(0);
+  expect(await page.evaluate(() => window.cookieWrites)).toEqual([]);
+  expect(await context.cookies()).toEqual([]);
+
+  // Both are seen once it starts.
+  await start(page, collector.url);
+  await page.clock.runFor(10_000);
+  expect(await sentCount(page)).toBe(1);
+  expect(await page.evaluate(() => window.cookieWrites)).toHaveLength(1);
 });
 
 test('track before start is dropped', async ({ page, app, collector }) => {
@@ -488,10 +517,9 @@ test('a collector that hangs: leaving the page is not held up', async ({ page, a
   await page.goto(`${app.url}next`, { timeout: 5000 });
 
   expect(await page.title()).toBe('ExampleApp');
-  // Leaving hides the page and then closes it: the unanswered signals go both times, the event once.
-  const [first, second] = await collector.received(2);
-  expect(names(JSON.parse(first!.body) as Batch)).toEqual(['deck.exported']);
-  expect(names(JSON.parse(second!.body) as Batch)).toEqual([]);
+  // Leaving sends twice, in either order: the unanswered signals go both times, the event once.
+  const requests = await collector.received(2);
+  expect(requests.flatMap((request) => names(JSON.parse(request.body) as Batch))).toEqual(['deck.exported']);
 });
 
 test('track: a circular tag, a BigInt and a getter that throws lose that event only', async ({

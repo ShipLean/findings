@@ -21,7 +21,7 @@ The browser tests run against `dist/`, so build (`npm run typecheck` or `npm run
 
 | Folder | What is there |
 |---|---|
-| `contract/` | The sample requests both packages are held to |
+| `contract/` | Sample requests. Each package is held to its own |
 | `js/src/` | The npm package. `wire.ts` is the request's shape; `version.ts` is written by the build |
 | `js/tests/` | Playwright specs; `support/` holds the stub collector, the page server and the guard |
 | `dotnet/src/ShipLean.Findings.Mcp/Setup/` | `WithFindings` and the two settings |
