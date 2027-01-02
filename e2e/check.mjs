@@ -136,7 +136,7 @@ async function startBrowser() {
 }
 
 /** The collector's answer to the page's next batch that has `holding` in it. */
-const sends = (page, seconds, holding = '') =>
+const sends = (page, seconds, holding) =>
   page.waitForResponse(
     (response) =>
       response.url() === collector && response.request().method() === 'POST' && response.request().postData().includes(holding),
@@ -356,7 +356,7 @@ async function run() {
     await open(two, notesApp, 'person-2'),
     await open(one, otherApp, 'person-1'),
   ];
-  // A second visit in the third browser, and the same person in one more: 1 active person and 2 sessions there.
+  // A second tab in the third browser, and the same person in one more: 1 active person and 2 sessions there.
   tabs.push(await openPage(tabs[2].page.context(), two, notesApp, 'person-2'));
   tabs.push(await open(two, notesApp, 'person-2'));
   // Shares count from the first time somebody was said to be signed in, so the uses come after that is stored.
@@ -506,7 +506,7 @@ async function outage(browser, server, installation, project, app) {
   await startShipLean();
   await until('ShipLean to answer again', 120, () => answers(shiplean));
 
-  const resumed = sends(page, 150);
+  const resumed = sends(page, 150, '"note.');
   await click(page, 'export-text');
   await call(server, installation, 'person-1', 'add_note');
   step('waiting for the pause to end');
